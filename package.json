@@ -19,14 +19,14 @@
     "type": "git",
     "url": "git+https://github.com/ipalytics/patent-fetch.git"
   },
+  "bin": {
+    "patent-fetch": "bin/patent-fetch.mjs"
+  },
   "files": [
     "bin",
     "lib"
   ],
   "type": "module",
-  "bin": {
-    "patent-fetch": "bin/patent-fetch.mjs"
-  },
   "main": "lib/index.mjs",
   "exports": {
     ".": "./lib/index.mjs",
@@ -37,12 +37,15 @@
     "lint:fix": "oxlint --fix",
     "format": "oxfmt --check",
     "format:fix": "oxfmt",
-    "check": "npm run lint && npm run format",
+    "check": "npm run lint && npm run check:types && npm run format",
     "check:fix": "npm run lint:fix && npm run format:fix",
-    "dep:check": "npx npm-check-updates"
+    "dep:check": "npx npm-check-updates",
+    "check:types": "tsc"
   },
   "devDependencies": {
+    "@types/node": "^26.6.6",
     "oxfmt": "^0.77.0",
-    "oxlint": "^1.92.0"
+    "oxlint": "^1.92.0",
+    "typescript": "^7.0.2"
   }
 }

@@ -1,0 +1,56 @@
+# AGENTS.md
+
+Notes for AI agents (and humans) working in this repo.
+
+## Write short
+
+Applies to this file, the README, and chat replies: start with the point, and **tighten what you
+edit instead of appending to it**.
+
+## What this is
+
+`patent-fetch` is a bulk patent download CLI ([bin/patent-fetch.mjs](bin/patent-fetch.mjs)) built on
+[lib/](lib/). The CLI is the product. `lib/` is importable but not a published, typed API, so don't
+build `.d.ts` output or `types` exports.
+
+## Code style
+
+- **Modern ESM JavaScript** (`.mjs`) on the Node version in [.nvmrc](.nvmrc). Use built-ins first:
+  `fetch`, `node:fs/promises`, `node:stream/promises`, `node:util` `parseArgs`, `AbortSignal.timeout`,
+  `node:test`, top-level `await`, and so on. Import built-ins with the `node:` prefix.
+- **Async only.** No `*Sync` APIs (`readFileSync`, `existsSync`, `execSync`, ...), even in the CLI or
+  in tests. Use `fs/promises` and streams.
+- **Pure JS, JSDoc-typed, strictly checked.** No `.ts` source. Annotate exported functions with
+  `@param`/`@returns`, and share shapes with `@typedef` (`import('./x.mjs').Foo` across files).
+  `tsc` (TypeScript 7, the native Go compiler a.k.a. tsgo) runs with `checkJs` + `strict` and emits
+  nothing. Fix type errors properly instead of using
+  `any`, `@ts-ignore`, or `@ts-expect-error`. If one is truly needed, add a comment saying why.
+
+## Dependencies
+
+Keep them minimal. A built-in or ~20 lines of our own code is better than a package. When a package
+really earns its place, choose a mature, widely used one with few transitive deps, and say why in
+the change. Dev tooling follows the same rule.
+
+## Commands
+
+```
+npm run check        # lint + check:types + format check (run before calling work done)
+npm run check:types  # tsc / tsgo (JSDoc type check, no emit)
+npm run lint         # oxlint
+npm run format       # oxfmt --check
+npm run check:fix    # lint + format autofix
+```
+
+No tests yet. When added, they go in `test/*.test.mjs` and run with `node --test`.
+
+## Git
+
+Don't commit or stage. The user reviews and commits.
+
+## Tuning these instructions
+
+This file should improve as we go. When the user corrects a pattern, or you notice a mistake that
+keeps coming back that a rule here would have prevented, propose a short edit to this file
+(tightening an existing rule beats adding a new one). If this section grows large, move it into a
+tuning skill.
