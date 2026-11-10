@@ -7,11 +7,35 @@ Notes for AI agents (and humans) working in this repo.
 Applies to this file, the README, and chat replies: start with the point, and **tighten what you
 edit instead of appending to it**.
 
+## Local notes (optional)
+
+If `tmp-AGENTS.md` exists in the repo root (gitignored, often a symlink), read it and follow it as
+extra local context. If it's missing, carry on without it.
+
+## Choosing a model
+
+- **Opus:** planning, specs and design, anything touching quota, the ledger, or upstream request
+  handling, and reviews.
+- **Sonnet:** well-specified implementation tasks, mechanical refactors, lint and type fixes, docs
+  edits.
+
+When unsure, plan with Opus and hand the tasks to Sonnet.
+
 ## What this is
 
 `patent-fetch` is a bulk patent download CLI ([bin/patent-fetch.mjs](bin/patent-fetch.mjs)) built on
 [lib/](lib/). The CLI is the product. `lib/` is importable but not a published, typed API, so don't
 build `.d.ts` output or `types` exports.
+
+## Specs
+
+Behavior changes go through OpenSpec: propose in `openspec/changes/`, implement, then archive into
+`openspec/specs/`. Workflow and setup are in [DEVELOPMENT.md](DEVELOPMENT.md).
+
+- Run the CLI as `npx openspec`. It's a pinned devDependency, not on `PATH`, even where a skill
+  says plain `openspec`.
+- `.claude/skills/openspec-*` and `.claude/commands/opsx/` are generated. Don't hand-edit them;
+  regenerate with `npx openspec update`.
 
 ## Code style
 
@@ -35,8 +59,9 @@ the change. Dev tooling follows the same rule.
 ## Commands
 
 ```
-npm run check        # lint + check:types + format check (run before calling work done)
+npm run check        # lint + check:types + format + check:spec (run before calling work done)
 npm run check:types  # tsc / tsgo (JSDoc type check, no emit)
+npm run check:spec   # openspec validate --all --strict
 npm run lint         # oxlint
 npm run format       # oxfmt --check
 npm run check:fix    # lint + format autofix
