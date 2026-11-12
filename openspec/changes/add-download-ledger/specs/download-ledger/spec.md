@@ -43,7 +43,8 @@ missing. It SHALL NOT create the ledger itself or treat a missing ledger as zero
 
 `attempts.jsonl` SHALL hold one JSON record per line, each with a unique `id`. A `reserve` record
 starts an attempt for a file. An `outcome` record with the same `id` says whether a request was
-sent and how it ended. Existing lines SHALL NOT be rewritten or removed.
+sent and how it ended. `block` and `unblock` records apply to the whole key, not a file. Existing
+lines SHALL NOT be rewritten or removed.
 
 #### Scenario: An attempt that is sent
 
@@ -141,8 +142,8 @@ whether or not the file is capped. It SHALL read without the lock.
 
 ### Requirement: Earlier unsuccessful attempts need --allow-repeat
 
-When a file has a counted attempt whose outcome isn't a verified success, or that has no outcome, a
-new attempt SHALL be refused unless `--allow-repeat` is passed. A refusal records `sent: false` with
+When a file has a counted attempt whose outcome isn't a verified success or `quota-429`, or that
+has no outcome, a new attempt SHALL be refused unless `--allow-repeat` is passed. A refusal records `sent: false` with
 reason `needs-allow-repeat` and stops the run with exit code 2. `--allow-repeat` never lifts the cap.
 
 #### Scenario: Retry after a crash
@@ -150,10 +151,80 @@ reason `needs-allow-repeat` and stops the run with exit code 2. `--allow-repeat`
 - **WHEN** a file has an unresolved reservation and a run without `--allow-repeat` reaches it
 - **THEN** no request is sent and the run exits 2, naming the file
 
+#### Scenario: A 429 doesn't need --allow-repeat
+
+- **WHEN** a file's only earlier attempt has result `quota-429` and the key isn't blocked
+- **THEN** a new attempt for it may be sent without `--allow-repeat`
+
 #### Scenario: Allowed repeat still capped
 
 - **WHEN** `--allow-repeat` is passed for a file with 15 counted attempts
 - **THEN** the attempt is refused with reason `quota-cap`
+
+### Requirement: An HTTP 429 stops the run and blocks the key
+
+A download that gets HTTP 429 SHALL be recorded as an outcome with `sent: true` and result
+`quota-429`. A 429 on any other ODP call SHALL be recorded as a `block` record. Either SHALL stop
+the run with exit code 2, with no retry. The 429 SHALL count toward the file's cap like any sent
+attempt.
+
+#### Scenario: 429 on a download
+
+- **WHEN** a download request gets HTTP 429
+- **THEN** its outcome is `sent: true` with result `quota-429`, no other request is sent, and the
+  run exits 2
+
+#### Scenario: 429 on a listing call
+
+- **WHEN** a listing call gets HTTP 429 during a run
+- **THEN** a `block` record is appended, no other request is sent, and the run exits 2
+
+### Requirement: Blocked until the weekly reset
+
+The key SHALL be blocked while its latest `quota-429` outcome or `block` record is later than its
+latest `unblock` record and the current time is before the first Sunday 00:00 UTC after that 429.
+While blocked, every new reservation SHALL get an outcome with `sent: false` and reason
+`key-blocked`, send nothing, and exit 2. The message SHALL give the time the block lifts, say that a
+download 429 may also mean the file's yearly cap, and print the file's manual download link.
+
+#### Scenario: Blocked mid-week
+
+- **WHEN** the latest 429 was at Wednesday 10:00 UTC and a reservation is made Thursday
+- **THEN** it is refused with `key-blocked`, the message gives Sunday 00:00 UTC as when the block
+  lifts, and the run exits 2
+
+#### Scenario: Block lifts at the reset
+
+- **WHEN** the latest 429 was at Saturday 23:00 UTC and a reservation is made Sunday 00:01 UTC
+- **THEN** it isn't refused for `key-blocked`
+
+#### Scenario: Block lifted by hand
+
+- **WHEN** an `unblock` record is later than the latest 429
+- **THEN** reservations aren't refused for `key-blocked`
+
+### Requirement: Probably capped after repeated 429s
+
+A file with `quota-429` outcomes in two different reset weeks SHALL be refused with an outcome of
+`sent: false` and reason `likely-capped`, unless `--allow-repeat` is passed. The message SHALL
+include its manual download link.
+
+#### Scenario: Second week's 429
+
+- **WHEN** a file got a `quota-429` in each of two different reset weeks and a run without
+  `--allow-repeat` reaches it
+- **THEN** no request is sent, the outcome reason is `likely-capped`, and its manual link is
+  printed
+
+### Requirement: Unblock command
+
+`patent-fetch ledger unblock` SHALL take the lock, append an `unblock` record, and exit 0. It SHALL
+exit 0 with a note, appending nothing, when the key isn't blocked.
+
+#### Scenario: Unblock a blocked key
+
+- **WHEN** `ledger unblock` runs while the key is blocked
+- **THEN** an `unblock` record is appended and the next reservation isn't refused for `key-blocked`
 
 ### Requirement: Torn and malformed lines
 
@@ -230,14 +301,20 @@ warning naming the old holder. A lock from another host SHALL be treated as busy
 ### Requirement: Ledger status
 
 `patent-fetch ledger status` SHALL print, for each file with records, its count, the date of its
-last attempt, whether it has an unresolved reservation, and, for a file at the cap, its manual
-download link. `ledger status <product>/<file>` SHALL print that file's records. `--json` SHALL
+last attempt, whether it has an unresolved reservation, and, for a file at the cap or probably
+capped, its manual download link. When the key is blocked, it SHALL first print the time of the
+429 and when the block lifts. `ledger status <product>/<file>` SHALL print that file's records. `--json` SHALL
 print the same data as JSON.
 
 #### Scenario: Status of one file
 
 - **WHEN** `ledger status PTGRXML/x.zip` runs for a file with two counted attempts
 - **THEN** it prints both records and a count of 2
+
+#### Scenario: Status while blocked
+
+- **WHEN** `ledger status` runs while the key is blocked
+- **THEN** it prints the 429's time and the Sunday 00:00 UTC when the block lifts, and exits 0
 
 #### Scenario: Capped file shows its link
 

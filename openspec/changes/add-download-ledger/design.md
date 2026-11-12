@@ -40,10 +40,12 @@ safely, even if their counts are perfect.
 
 ```
  append reserve{id, file, at} + fsync
+   --> key blocked by a 429 ? outcome{sent:false, key-blocked}, exit 2
    --> count(file) over the last 365 days, minus sent:false   (includes this reservation)
    --> earlier attempt not ok and no --allow-repeat ? outcome{sent:false, needs-allow-repeat}, exit 2
    --> count > 15 ? outcome{sent:false, quota-cap}
-   --> otherwise send, then outcome{sent:true, result}
+   --> two quota-429s for this file in different weeks, no --allow-repeat ? outcome{sent:false, likely-capped}
+   --> otherwise send, then outcome{sent:true, result}   (a 429 here: result quota-429, stop the run)
 ```
 
 Counting after the reservation, not before, keeps the cap correct even with no lock. Take two
@@ -57,6 +59,8 @@ lease.
 ```
 {"v":1,"type":"reserve","id":"<runId>.<seq>","file":"PTGRXML/x.zip","path":"PTGRXML/2022/x.zip","at":"<ISO>","runId":"...","host":"...","pid":123}
 {"v":1,"type":"outcome","id":"<runId>.<seq>","at":"<ISO>","sent":true,"result":"ok","detail":{...}}
+{"v":1,"type":"block","id":"<runId>.b<seq>","at":"<ISO>","source":"listing","detail":{...}}
+{"v":1,"type":"unblock","id":"<runId>.u<seq>","at":"<ISO>"}
 ```
 
 - **`file` and `path`:** counts are kept by `file` (`<product>/<fileName>`), which matches the
@@ -64,8 +68,11 @@ lease.
   link needs.
 - **`runId`:** a compact UTC timestamp plus 4 random hex digits. It sorts by time and won't
   collide in practice.
-- **`result`:** for `sent: true`, one of `ok`, `rejected` (failed file checks), `http-error`,
-  `html`, or `aborted`. For `sent: false`, one of `quota-cap` or `needs-allow-repeat`.
+- **`result`:** for `sent: true`, one of `ok`, `rejected` (failed file checks), `quota-429`,
+  `http-error`, `html`, or `aborted`. For `sent: false`, one of `quota-cap`, `needs-allow-repeat`,
+  `key-blocked`, or `likely-capped`.
+- **`block` and `unblock`:** key-level records, with no `file`. `block` is for a 429 on a call that
+  isn't a download, such as a listing call. A download's 429 is its `quota-429` outcome.
 - **"Verified success":** a `sent: true` outcome with `result: "ok"`.
 - **`detail`:** non-secret facts only, such as status codes, timings, the redirect host, sha256,
   and bytes. URLs are stored without their query string. A guard refuses to append any line that
@@ -80,8 +87,43 @@ uses the local clock, which is enough on one machine.
 
 ### Cap fixed at 15
 
-That's the agreed margin under 20. It covers attempts we can't see, such as a 302 or a 429 that
-ODP may also count. It's a constant in this change, not a setting.
+That's the agreed margin under 20. It covers attempts ODP may count that never reached a verified
+outcome, such as a 302 whose signed URL then failed. A 429 is recorded and counted like any sent
+attempt, since ODP may count it too. It's a constant in this change, not a setting.
+
+### HTTP 429: stop, don't retry
+
+ODP's API Rate Limits page (captured 2026-11-12) lists three separate limits, and one status for
+all of them:
+
+| API                                       | Limit                                                                     | Reset            |
+| ----------------------------------------- | ------------------------------------------------------------------------- | ---------------- |
+| Metadata, including bulk product listings | 5M calls a week, all metadata APIs combined                               | Sunday 00:00 UTC |
+| Patent File Wrapper Documents             | 1.2M calls a week                                                         | Sunday 00:00 UTC |
+| Bulk Datasets downloads                   | 20 per file per year per key (XML "much higher"); 5 files per 10 s per IP | None documented  |
+
+All keys also have a burst of 1 and a rate of 4 to 15 requests a second. Any of these returns
+"HTTP 429 Too Many Requests", and ODP sends no `Retry-After` or rate-limit headers (the spike saw
+none). The FAQ's "wait seven days from the time you first started using the API key" conflicts
+with the rate-limits page, which is more specific, so we use the Sunday reset. The Manage API Key
+page shows counters for the two weekly quotas only, none for bulk downloads.
+
+- **Any 429 stops the run.** A download's 429 is recorded as `sent: true`, `result: "quota-429"`,
+  and a 429 on any other call as a `block` record. Nothing retries, in this run or the next.
+- **The block covers the key.** A send is refused with `key-blocked`, exit 2, while the latest
+  `quota-429` or `block` is later than the latest `unblock` and the clock hasn't reached the first
+  Sunday 00:00 UTC after it. The cause can't be told apart, and every cause but the file's yearly
+  cap is key-wide or worse.
+- **What the message says:** when the block lifts, that a download 429 may be the file's yearly
+  cap (which a weekly reset won't lift), and the file's manual link.
+- **Probably capped:** a file with `quota-429` outcomes in two different reset weeks is refused
+  with `likely-capped` unless `--allow-repeat` is passed, and its manual link is printed. That
+  keeps a capped file from costing a run every week.
+- **`--allow-repeat` and 429s:** a `quota-429` doesn't trigger `needs-allow-repeat`. ODP refused
+  the request, so no partial file exists. It still counts toward the cap of 15.
+- **`ledger unblock`:** appends an `unblock` record, for a 429 the user knows was a burst, such as
+  another tool using the key at the same time. It takes the lock, like any append.
+- **Reset time:** computed in UTC from the local clock, so the local time zone doesn't matter.
 
 ### Lock file
 
@@ -137,12 +179,14 @@ comes from the file's `complete.sourceUrl`, with the API prefix removed, when it
 
 - **Parsing:** subcommands with `node:util` `parseArgs` and no dependency: `ledger init | status |
   link | import | unlock`.
+- **Subcommands also include** `ledger unblock`.
 - **Shared flags:** `--data-dir` and `--key-label`. The lock flags `--on-busy` and `--wait-max`
   apply to commands that append.
 - **Exit codes:** 0 ok, 1 usage or unexpected error, 2 stopped for the user.
-- **`lib/ledger.mjs`:** exposes `open`, `reserve`, `count`, `recordOutcome`, and `import`, with an
-  injectable clock for tests. The download command in a later change calls `reserve`, then the
-  check, then `recordOutcome`.
+- **`lib/ledger.mjs`:** exposes `open`, `reserve`, `count`, `recordOutcome`, `recordBlock`,
+  `blockState`, and `import`, with an injectable clock for tests. The download command in a later
+  change calls `reserve`, then the check, then `recordOutcome`. On any 429 it records `quota-429`
+  (or `recordBlock` for a call that isn't a download) and ends the run with exit 2.
 
 ### Quota cost
 
@@ -196,6 +240,10 @@ This is planned for after `add-file-stores`, which brings the S3 client and the 
 - [USPTO changes the website's file route, or the link needs a different session] → The link is
   advice printed for a person, so a wrong one costs no quota. Both templates are in one module, and
   the product page still works as a fallback.
+- [A burst 429 blocks the key until Sunday] → Accepted: ODP can't tell us the cause, and guessing
+  wrong on a quota 429 risks more 429s. `ledger unblock` is the way out when the user knows.
+- [ODP adds a weekly cap on bulk downloads, or moves the reset] → The block still stops the run.
+  Only the printed "lifts at" time would be wrong, and the reset is one constant.
 - [`fsync` on every record is slow] → About two lines per download, against downloads of seconds
   to minutes. Negligible.
 

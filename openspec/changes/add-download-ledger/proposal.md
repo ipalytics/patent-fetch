@@ -22,7 +22,11 @@ specified, before the download pipeline (`add-file-stores`) and before any live 
   for a user who is logged in there to fetch the file in a browser. `ledger status` shows the link
   for capped files, and `ledger link` prints it for any file. To build it, each reservation records
   the listing's file path, including the year folder.
-- New commands: `ledger init`, `ledger status`, `ledger link`, and `ledger import`. Import does a
+- Any HTTP 429 blocks the key. The 429'd attempt is recorded as `quota-429`, the run stops, and
+  nothing retries it. Every later send is refused until the next documented reset (Sunday 00:00
+  UTC) or a manual `ledger unblock`. `ledger status` shows the block and when it lifts. A file that
+  gets a 429 in two different weeks is flagged as probably at its yearly cap, with its manual link.
+- New commands: `ledger init`, `ledger status`, `ledger link`, `ledger import`, and `ledger unblock`. Import does a
   union merge by record id, from another ledger or from the spike's `ledger.json`, so the spike's 31
   downloads count.
 - The record format and the way counting works are shaped so that an R2 backend can follow without
@@ -35,6 +39,10 @@ specified, before the download pipeline (`add-file-stores`) and before any live 
 - The download command itself and the ODP request handling. This change provides the ledger that
   the download command uses.
 - A configurable cap. 15 is fixed in this change.
+- Counting our own usage of the weekly quotas. They cover metadata and File Wrapper calls, not
+  bulk downloads, and the Manage API Key page already shows them. We only react to a 429.
+- Telling the causes of a 429 apart. ODP sends no `Retry-After` or rate-limit headers to tell them
+  by.
 - Bringing a manually downloaded file into the tool (checking it against the listing's size and a
   hash, and recording it as a manual source). That belongs with adopting existing files, in
   `add-file-stores` or its own change.
@@ -44,8 +52,8 @@ specified, before the download pipeline (`add-file-stores`) and before any live 
 ### New Capabilities
 
 - `download-ledger`: how download attempts are recorded, counted, and capped per file and per API
-  key label; the lock that allows one runner per ledger; the manual download link for a refused
-  file; and the `ledger` commands to create, inspect, and merge a ledger.
+  key label; how an HTTP 429 blocks the key until the weekly reset; the lock that allows one runner per ledger; the manual download link for a refused
+  file; and the `ledger` commands to create, inspect, merge, and unblock a ledger.
 
 ### Modified Capabilities
 
