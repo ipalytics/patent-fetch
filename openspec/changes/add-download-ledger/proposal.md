@@ -1,0 +1,61 @@
+# Proposal
+
+## Why
+
+Each ODP bulk file allows 20 downloads per API key per year, and a spent download can't be undone.
+ODP has no endpoint that reports usage, so our own ledger is the only count. It has to exist, and be
+specified, before the download pipeline (`add-file-stores`) and before any live USPTO download.
+
+## What Changes
+
+- A download ledger on local disk, one per API key label. Each attempt is an append-only record,
+  written and flushed to disk before the request is sent.
+- A file is refused once it has 15 counted attempts in the last 365 days. That covers both a
+  calendar-year and a rolling-year reading of "20 a year".
+- An attempt with no recorded outcome (a crash between "recorded" and "sent") counts. A file with an
+  earlier unsuccessful or unresolved attempt is refused unless `--allow-repeat` is passed.
+- A lock file allows one runner per ledger. A busy lock stops the run with exit code 2 by default
+  (`--on-busy stop`). `--on-busy wait` waits up to `--wait-max`.
+- A missing ledger stops any command that would send a download. It's never read as zero attempts.
+  `patent-fetch ledger init` creates one.
+- When the ledger refuses a file at the cap, it prints a manual download link on the USPTO website,
+  for a user who is logged in there to fetch the file in a browser. `ledger status` shows the link
+  for capped files, and `ledger link` prints it for any file. To build it, each reservation records
+  the listing's file path, including the year folder.
+- New commands: `ledger init`, `ledger status`, `ledger link`, and `ledger import`. Import does a
+  union merge by record id, from another ledger or from the spike's `ledger.json`, so the spike's 31
+  downloads count.
+- The record format and the way counting works are shaped so that an R2 backend can follow without
+  a redesign (see design.md).
+
+## Out of scope
+
+- The R2 ledger backend, the cross-machine lease and its settings, and the sync from R2 to the disk
+  mirror. These are planned in design.md as the follow-up change, after `add-file-stores`.
+- The download command itself and the ODP request handling. This change provides the ledger that
+  the download command uses.
+- A configurable cap. 15 is fixed in this change.
+- Bringing a manually downloaded file into the tool (checking it against the listing's size and a
+  hash, and recording it as a manual source). That belongs with adopting existing files, in
+  `add-file-stores` or its own change.
+
+## Capabilities
+
+### New Capabilities
+
+- `download-ledger`: how download attempts are recorded, counted, and capped per file and per API
+  key label; the lock that allows one runner per ledger; the manual download link for a refused
+  file; and the `ledger` commands to create, inspect, and merge a ledger.
+
+### Modified Capabilities
+
+None.
+
+## Impact
+
+- New `lib/` code for the ledger and the lock, and a first real CLI entry point in
+  `bin/patent-fetch.mjs` (subcommands, `--data-dir`, `--key-label`, exit codes).
+- First tests, in `test/*.test.mjs` run with `node --test`, plus an `npm test` script added to
+  `npm run check`.
+- No new dependencies.
+- `add-file-stores` design.md Open Question 1 is answered by this change and its R2 follow-up.

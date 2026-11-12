@@ -1,0 +1,208 @@
+# Design
+
+## Context
+
+See proposal.md for why. The repo is a skeleton: `bin/patent-fetch.mjs` prints a greeting and
+`lib/` exports a placeholder. The only working ledger so far is the spike's `ledger.json`. It is
+one JSON document, rewritten atomically after each step, and it holds one attempt for each of 31
+files. ODP terms also allow only one API call at a time per key. So two runners can't share a key
+safely, even if their counts are perfect.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- No path can send a request without a durable record of it that any later count will see.
+- One record model that works on disk now and on R2 later, with only the storage calls changing.
+- A ledger that can't lose history through a bad rewrite.
+
+**Non-Goals:**
+
+- Fencing the ODP request itself. No storage primitive can do that, because ODP doesn't check a
+  token. The lock (later the lease) covers concurrency. The order of writes and reads covers the
+  count.
+- Compaction or snapshots. The ledger stays small: about 4,100 files at a few lines each.
+
+## Decisions
+
+### Append-only records, not a rewritten document
+
+`attempts.jsonl` is append-only. Each line is a record, and merging two copies is a union by
+`id`. We considered three layouts:
+
+| Layout                                                      | How                                                   | Why not                                                                                                         |
+| ----------------------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| One document, CAS on every write (the spike's shape, on R2) | Lease and attempts in one object                      | Every attempt rewrites ~1 MB. One bad write can drop history                                                    |
+| Lease object + ledger object, both CAS                      | Write the ledger, then confirm the lease is unchanged | Still rewrites the whole document. CAS on one object doesn't fence the other, so it needs extra ordering anyway |
+| **Lock or lease + append-only records** (chosen)            | One record per event, create-only                     | None for our size                                                                                               |
+
+### Reserve, then count
+
+```
+ append reserve{id, file, at} + fsync
+   --> count(file) over the last 365 days, minus sent:false   (includes this reservation)
+   --> earlier attempt not ok and no --allow-repeat ? outcome{sent:false, needs-allow-repeat}, exit 2
+   --> count > 15 ? outcome{sent:false, quota-cap}
+   --> otherwise send, then outcome{sent:true, result}
+```
+
+Counting after the reservation, not before, keeps the cap correct even with no lock. Take two
+runners reserving the same file. Each one's write finishes before its own count, so whichever
+counts second sees both reservations. The worst case is that both refuse. On disk the lock already
+rules this race out. The order matters for the R2 follow-up, where the cap must not depend on the
+lease.
+
+### Record format
+
+```
+{"v":1,"type":"reserve","id":"<runId>.<seq>","file":"PTGRXML/x.zip","path":"PTGRXML/2022/x.zip","at":"<ISO>","runId":"...","host":"...","pid":123}
+{"v":1,"type":"outcome","id":"<runId>.<seq>","at":"<ISO>","sent":true,"result":"ok","detail":{...}}
+```
+
+- **`file` and `path`:** counts are kept by `file` (`<product>/<fileName>`), which matches the
+  spike's ids and ODP's per-file quota. `path` keeps the listing's year folder, which the manual
+  link needs.
+- **`runId`:** a compact UTC timestamp plus 4 random hex digits. It sorts by time and won't
+  collide in practice.
+- **`result`:** for `sent: true`, one of `ok`, `rejected` (failed file checks), `http-error`,
+  `html`, or `aborted`. For `sent: false`, one of `quota-cap` or `needs-allow-repeat`.
+- **"Verified success":** a `sent: true` outcome with `result: "ok"`.
+- **`detail`:** non-secret facts only, such as status codes, timings, the redirect host, sha256,
+  and bytes. URLs are stored without their query string. A guard refuses to append any line that
+  contains the API key's value, as the spike's logger does.
+- **`v`:** lets a later format be read alongside this one.
+
+### Year window: the last 365 days
+
+Whether ODP means a calendar year or a rolling year isn't documented. The last 365 days always
+include the current calendar year so far, so this count is at least as high as either reading. It
+uses the local clock, which is enough on one machine.
+
+### Cap fixed at 15
+
+That's the agreed margin under 20. It covers attempts we can't see, such as a 302 or a 429 that
+ODP may also count. It's a constant in this change, not a setting.
+
+### Lock file
+
+- **Taking the lock:** `open(path, "wx")` creates `ledger.lock` exclusively. It holds
+  `{pid, host, runId, startedAt}`. It's removed in a `finally` block and on SIGINT and SIGTERM.
+- **Stale locks:** a lock is stale only when it names this host and `process.kill(pid, 0)` throws
+  `ESRCH`. A lock from another host is always busy, because a data dir on a shared or synced folder
+  is exactly the split-brain case.
+- **`--on-busy`:** `stop` by default, which exits 2. `wait` polls every 5 s until `--wait-max`
+  (default `30m`), then exits 2.
+- **`ledger unlock`:** the manual escape hatch.
+- **Readers:** `ledger status` doesn't take the lock. Appends are whole lines and only the last
+  line can be torn, so reading during a write is safe.
+
+### Torn lines
+
+Each record is appended as one `write` of the full line plus `\n`, then `fsync`, before any send.
+A crash can only leave a partial _last_ line. That reservation never finished being written, so no
+send followed it, and it's safe to ignore. A bad line anywhere else means the file was damaged, so
+the command stops rather than guess at a count.
+
+### Manual download link
+
+When the ledger says no, the user's next step is the USPTO website. ODP's terms say its website
+offers data products for download without an API key.
+
+- **Template:** `https://data.uspto.gov/ui/datasets/products/files/<path>`. It's the API's file path
+  (`https://api.uspto.gov/api/v1/datasets/products/files/<path>`) under the website's `ui/` route.
+  The fallback is the product page, `https://data.uspto.gov/bulkdata/datasets/<product>`.
+- **Evidence:** one observation. The PTAPPCLM claims file downloaded in a logged-in browser from
+  `.../ui/datasets/products/files/PTAPPCLM/2014/patent_claims_fulltext.csv.zip`. The same URL
+  fetched without a browser session returned an AWS WAF challenge page. So the link is for a person,
+  and the tool never fetches it.
+- **Where it shows:** in the `quota-cap` refusal message, in `ledger status` rows for capped files,
+  and from `ledger link`. These are the places a user asks "what now".
+- **One place to change:** both URL templates are constants in one module, so a change on USPTO's
+  side is a one-line fix.
+- **Unknown:** whether a website download counts toward the API key's 20 a year. It doesn't use
+  the key, so probably not, but that isn't documented. The ledger doesn't record website downloads,
+  because it can't see them.
+- **Not here:** bringing the downloaded file back in, by checking its size and hash against the
+  listing. That's the adopt-existing-files feature.
+
+### Spike import
+
+Each spike attempt becomes a `reserve` record and an `outcome` record. The outcome has
+`sent: true`, and `result` comes from the attempt's `result` field, or `aborted` if it has none.
+Every spike attempt reached ODP or may have, so all of them count. The id is
+`spike.<first 16 hex digits of sha256(file + "\n" + at)>`, so re-importing adds nothing. `path`
+comes from the file's `complete.sourceUrl`, with the API prefix removed, when it's present.
+
+### CLI shape
+
+- **Parsing:** subcommands with `node:util` `parseArgs` and no dependency: `ledger init | status |
+  link | import | unlock`.
+- **Shared flags:** `--data-dir` and `--key-label`. The lock flags `--on-busy` and `--wait-max`
+  apply to commands that append.
+- **Exit codes:** 0 ok, 1 usage or unexpected error, 2 stopped for the user.
+- **`lib/ledger.mjs`:** exposes `open`, `reserve`, `count`, `recordOutcome`, and `import`, with an
+  injectable clock for tests. The download command in a later change calls `reserve`, then the
+  check, then `recordOutcome`.
+
+### Quota cost
+
+No upstream requests. Every ledger operation is local file I/O. This change spends no ODP quota,
+and the 31 spike downloads already spent are carried in through import.
+
+### Follow-up: R2 backend (not in this change)
+
+This is planned for after `add-file-stores`, which brings the S3 client and the R2 configuration.
+
+- **Layout:** one create-only object per record (`If-None-Match: *`):
+  `ledger/<label>/attempts/<product>/<file>/<isoTs>-<runId>.<seq>-<type>[-<sent>]`. Counting
+  fields live in the key, so LIST alone gives the counts. The body holds the record.
+- **Before each send:** the count is a LIST of the file's prefix in R2. It is never taken from the
+  disk mirror.
+- **Disk mirror:** a runner writes to R2 first, then appends to its local `attempts.jsonl`. A
+  `ledger pull` (also run at the start and end of a run) does a full LIST and union-merges new
+  records. The mirror serves offline `status` and is the backup if R2 is lost. In R2 mode it never
+  authorizes a send.
+- **R2 unreachable:** the run stops. It never falls back to the disk ledger.
+- **Turning R2 on:** a one-time import of the disk ledger, which is a union and safe to repeat.
+- **Lease:** a `lease.json` object written by CAS, required by default in R2 mode. It covers the
+  "one call at a time per key" term. The quota cap doesn't depend on it.
+
+  | Setting              | Default                        |
+  | -------------------- | ------------------------------ |
+  | `lease.enabled`      | `true`                         |
+  | `lease.ttl`          | `10m`, renewed every `ttl / 3` |
+  | `lease.minRemaining` | `60s`                          |
+  | `lease.onBusy`       | `stop`                         |
+  | `lease.waitMax`      | `30m`                          |
+
+  Expiry is measured against R2's `Date` header. A run refuses to start if the local clock is off
+  by more than `minRemaining`. If renewal fails during a signed-URL GET, the GET finishes, and the
+  run stops before the next API call.
+
+- **To check first:** that R2 supports conditional PutObject (`If-None-Match`, `If-Match`), and
+  that its LIST is strongly consistent with earlier writes.
+
+## Risks / Trade-offs
+
+- [A disk-only ledger can't prevent a second machine from spending the same quota] → This change
+  is for one runner. The data dir is per machine, and a lock from another host is treated as busy.
+  The R2 follow-up is the fix, and it comes before any second runner.
+- [Refused reservations add lines] → They're excluded from counts and cost a few bytes each.
+- [Local clock jumps forward a year] → Old attempts would age out early. Accepted on one machine.
+  R2 mode measures time with the server's `Date`.
+- [The ledger file is deleted] → Commands that would download stop with exit 2. Restore from a
+  copy, or rebuild with `ledger import` from the spike `ledger.json` and any other copies. Taking
+  regular backups is up to the user until the R2 mirror exists.
+- [USPTO changes the website's file route, or the link needs a different session] → The link is
+  advice printed for a person, so a wrong one costs no quota. Both templates are in one module, and
+  the product page still works as a fallback.
+- [`fsync` on every record is slow] → About two lines per download, against downloads of seconds
+  to minutes. Negligible.
+
+## Migration Plan
+
+1. `patent-fetch ledger import <spike>/ledger.json` (with `--key-label` for that key) creates the
+   ledger with the 31 spike attempts.
+2. `ledger status` should then show 31 files, each with a count of 1.
+
+Rollback: delete the change's code. The ledger file is plain JSONL and stays readable.
