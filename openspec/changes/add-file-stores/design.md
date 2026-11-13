@@ -117,3 +117,7 @@ These must be settled before specs and tasks are written.
    small dependency such as `aws4fetch`. The full AWS SDK is too heavy.
 4. **A non-USPTO source for testing.** A local test server or a public URL, to build and exercise
    the store pipeline end to end before the ledger question is settled, without touching ODP.
+
+   First live ODP downloads during development use XML products (`PTGRXML`, `APPXML`), which may
+   fall under the rate-limits page's "much higher limit" for XML files. That's unconfirmed: every
+   listed file is a `.zip`. The ledger's cap of 15 still applies, so rotate across files.
