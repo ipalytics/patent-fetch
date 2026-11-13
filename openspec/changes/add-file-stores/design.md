@@ -94,7 +94,8 @@ appear in config, logs, or error output.
 
 ## Open Questions
 
-These must be settled before specs and tasks are written.
+These must be settled before tasks are written. `specs/file-stores/spec.md` covers only the
+decisions above and is marked as needing more exploration.
 
 1. **Ledger location.** Options:
    - A single runner, with the ledger kept on disk.
