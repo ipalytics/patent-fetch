@@ -49,8 +49,16 @@ Behavior changes go through OpenSpec: propose in `openspec/changes/`, implement,
   `tsc` (TypeScript 7, the native Go compiler a.k.a. tsgo) runs with `checkJs` + `strict` and emits
   nothing. Fix type errors properly instead of using
   `any`, `@ts-ignore`, or `@ts-expect-error`. If one is truly needed, add a comment saying why.
+  Type every export; let inference cover internals. Add a prose line only when the name doesn't say
+  enough. `noUncheckedIndexedAccess` is on, so guard indexed reads.
 - **One object argument.** Functions take a single destructured object (`list({ type, from, to })`),
   not positional args. A function with one obvious argument may take it bare (`apiUrl(path)`).
+- **Arrow functions** (`export const f = () => ...`). Use `function` only where an arrow can't work
+  (generators, `this`).
+- **Imports:** `node:` built-ins, a blank line, then local files.
+- **Tests assert literal expected values**, not values rebuilt from the code under test.
+- **Dates are `YYYY-MM-DD` strings** (UTC calendar days). Convert to `Date` or ms only inside
+  `lib/dates.mjs`.
 
 ## Dependencies
 
@@ -61,15 +69,16 @@ the change. Dev tooling follows the same rule.
 ## Commands
 
 ```
-npm run check        # lint + check:types + format + check:spec (run before calling work done)
+npm run check        # lint + check:types + format + check:spec + test (run before calling work done)
 npm run check:types  # tsc / tsgo (JSDoc type check, no emit)
 npm run check:spec   # openspec validate --all --strict
 npm run lint         # oxlint
 npm run format       # oxfmt --check
+npm test             # node --test test/
 npm run check:fix    # lint + format autofix
 ```
 
-No tests yet. When added, they go in `test/*.test.mjs` and run with `node --test`.
+Tests live in `test/*.test.mjs` and use `node:test` with `node:assert/strict`.
 
 ## Git
 

@@ -5,17 +5,17 @@ AGENTS.md as short rules before the next group starts.
 
 ## 1. Test harness and URLs
 
-- [ ] 1.1 Add an `npm test` script (`node --test test/`) and add it to `npm run check`. In
+- [x] 1.1 Add an `npm test` script (`node --test test/`) and add it to `npm run check`. In
       AGENTS.md, add it to the Commands block and replace the "No tests yet" note.
-- [ ] 1.2 Add `lib/urls.mjs` with the two templates as constants, plus `humanUrl(path)` and
+- [x] 1.2 Add `lib/urls.mjs` with the two templates as constants, plus `humanUrl(path)` and
       `apiUrl(path)`. Verify with `test/urls.test.mjs`, using the spec's `ipg240102.zip` example.
-- [ ] 1.3 Style review. Record agreed rules in AGENTS.md.
-- [ ] 1.4 `npm run check` passes.
+- [x] 1.3 Style review. Record agreed rules in AGENTS.md.
+- [x] 1.4 `npm run check` passes.
 
 ## 2. Errors and dates
 
-- [ ] 2.1 Add `lib/errors.mjs` with `UsageError`.
-- [ ] 2.2 Add `lib/dates.mjs`: parse `YYYY`, `YYYY-MM`, and `YYYY-MM-DD` as a `from` bound (first
+- [x] 2.1 Add `lib/errors.mjs` with `UsageError`.
+- [x] 2.2 Add `lib/dates.mjs`: parse `YYYY`, `YYYY-MM`, and `YYYY-MM-DD` as a `from` bound (first
       day) or a `to` bound (last day, leap years included), plus UTC helpers for adding days, the
       weekday, and the day of the year. Invalid input throws `UsageError` naming the flag. Verify
       with `test/dates.test.mjs`: month and year bounds, 2024-02 ending on the 29th, `2024-13`
