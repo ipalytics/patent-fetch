@@ -76,8 +76,11 @@ disk, and the count that includes it allows the request.
 
 ### Requirement: Counted attempts
 
-A file's count SHALL be its `reserve` records dated within the last 365 days, minus those whose
-outcome has `sent: false`. A reservation with no outcome SHALL count.
+A file's count SHALL be its `reserve` records dated within the count window, minus those whose
+outcome has `sent: false`. A reservation with no outcome SHALL count. The window starts at the
+earlier of 365 days before now and Jan 1 00:00 UTC of the current year, and a reservation dated
+exactly at the start counts. That makes the count at least as high as both a calendar-year and a
+rolling-year reading of ODP's limit.
 
 #### Scenario: A refused reservation doesn't count
 
@@ -86,8 +89,19 @@ outcome has `sent: false`. A reservation with no outcome SHALL count.
 
 #### Scenario: Old attempts age out
 
-- **WHEN** a file's only reservation is dated 366 days ago
+- **WHEN** a file's only reservation is dated 366 days ago, on a day mid-year
 - **THEN** its count is 0
+
+#### Scenario: Calendar year kept on Dec 31 of a leap year
+
+- **WHEN** it is 2028-12-31 12:00 UTC and a file's only reservation is dated 2028-01-01 00:00 UTC,
+  which is 365 days and 12 hours earlier
+- **THEN** its count is 1
+
+#### Scenario: Window start is inclusive
+
+- **WHEN** a file's only reservation is dated exactly 365 days before now, mid-year
+- **THEN** its count is 1
 
 #### Scenario: Unresolved attempts count
 
@@ -137,11 +151,42 @@ and no query string. It's for a person in a browser, and it's the same URL `list
 - **THEN** the link is `https://data.uspto.gov/bulkdata/datasets/ptappclm`, with a note that the file
   must be found on that page
 
+### Requirement: Order of refusals
+
+A new reservation SHALL be checked in this order, and the first check that fails decides the
+outcome: `key-blocked`, then `quota-cap`, then `likely-capped`, then `needs-allow-repeat`. So a file
+at the cap always gets `quota-cap` and its manual download link.
+
+#### Scenario: Capped file that also has an unresolved attempt
+
+- **WHEN** a file has 15 counted attempts, one of them unresolved, and runs without `--allow-repeat`
+- **THEN** the reservation's outcome is `quota-cap`, not `needs-allow-repeat`, and the manual link
+  is printed
+
+### Requirement: Refusals and exit codes
+
+`key-blocked` and `needs-allow-repeat` SHALL stop the run at once with exit code 2. `quota-cap` and
+`likely-capped` are per file: the refused file is skipped and the run MAY go on to other files, but
+it SHALL exit with code 2 at the end if any file was refused for either reason. Every refusal
+message SHALL name the file.
+
+#### Scenario: One capped file in a batch
+
+- **WHEN** a run reaches a file with 15 counted attempts and later files are allowed
+- **THEN** that file gets `quota-cap`, the later files are processed, and the run exits 2 at the end
+
 ### Requirement: Earlier unsuccessful attempts need --allow-repeat
 
-When a file has a counted attempt whose outcome isn't a verified success or `quota-429`, or that
-has no outcome, a new attempt SHALL be refused unless `--allow-repeat` is passed. A refusal records `sent: false` with
-reason `needs-allow-repeat` and stops the run with exit code 2. `--allow-repeat` never lifts the cap.
+When a file has an earlier counted attempt whose outcome isn't a verified success or `quota-429`, or
+that has no outcome, a new attempt SHALL be refused unless `--allow-repeat` is passed. "Earlier"
+means on an earlier line of `attempts.jsonl`, so a new reservation never counts against itself. A
+refusal records `sent: false` with reason `needs-allow-repeat` and stops the run with exit code 2.
+`--allow-repeat` never lifts the cap.
+
+#### Scenario: First attempt for a file
+
+- **WHEN** a file has no records and a first attempt is reserved
+- **THEN** it isn't refused for `needs-allow-repeat`
 
 #### Scenario: Retry after a crash
 
@@ -225,14 +270,22 @@ exit 0 with a note, appending nothing, when the key isn't blocked.
 
 ### Requirement: Torn and malformed lines
 
-A final line without a trailing newline SHALL be ignored, with a warning: it's a write that didn't
-finish, so nothing was sent for it. Any other line that isn't a valid record SHALL stop the command
-with exit code 2, without changing the ledger.
+A final fragment without a trailing newline is not a line: it's a write that didn't finish, so
+nothing was sent for it. Reading SHALL ignore it, with a warning. The first append of a command
+that holds the lock SHALL first truncate the file back to its last newline, with a warning giving
+the fragment's length, so the new record never lands on the fragment. Any other line that isn't a
+valid record SHALL stop the command with exit code 2, without changing the ledger.
 
-#### Scenario: Torn final line
+#### Scenario: Torn final line, read
 
-- **WHEN** the last line of `attempts.jsonl` has no trailing newline
-- **THEN** the command warns, ignores that line, and continues
+- **WHEN** the last line of `attempts.jsonl` has no trailing newline and the command only reads
+- **THEN** the command warns, ignores that fragment, and continues, leaving the file unchanged
+
+#### Scenario: Append after a torn line
+
+- **WHEN** the last line has no trailing newline and a command with the lock appends a record
+- **THEN** the fragment is removed, the file ends in a newline, the new record is its own complete
+  line, and a later read finds no corrupt line
 
 #### Scenario: Corrupt line in the middle
 
@@ -295,6 +348,35 @@ warning naming the old holder. A lock from another host SHALL be treated as busy
 - **WHEN** the lock names another host
 - **THEN** it's treated as busy, whatever its pid
 
+### Requirement: Interrupted downloads
+
+On SIGINT or SIGTERM during a download, the runner SHALL abort the request, delete the partial
+file, append an outcome with `sent: true` and result `aborted`, release the lock, and exit with code 2. A second signal SHALL exit at once without waiting. An attempt left with no outcome counts and
+needs `--allow-repeat`, like any other unresolved attempt.
+
+#### Scenario: Interrupt mid-download
+
+- **WHEN** SIGINT arrives while a download is in flight
+- **THEN** the ledger gains an `aborted` outcome for that reservation, the lock is gone, and the
+  process exits 2
+
+#### Scenario: Second signal
+
+- **WHEN** a second signal arrives before the outcome is written
+- **THEN** the process exits at once, the reservation has no outcome, and it counts as unresolved
+
+### Requirement: Atomic stale-lock takeover
+
+A takeover SHALL first rename the stale lock to a name unique to the taker, so only one starter
+wins. A starter that loses the rename SHALL re-read the lock and report it busy. After the rename,
+the taker SHALL check that the moved file is the holder it judged stale, and if it isn't, restore it
+and report busy.
+
+#### Scenario: Two starters find a stale lock
+
+- **WHEN** two runners both see a stale lock and try to take it over
+- **THEN** exactly one holds the lock afterward, and the other exits 2 (or waits) naming that holder
+
 ### Requirement: Ledger status
 
 `patent-fetch ledger status` SHALL print, for each file with records, its count, the date of its
@@ -320,10 +402,17 @@ print the same data as JSON.
 
 ### Requirement: Import by union
 
-`patent-fetch ledger import <path>` SHALL add every record from another `attempts.jsonl` whose `id`
-isn't already in the ledger, and SHALL NOT change or drop existing records. Importing the same
+`patent-fetch ledger import <path>` SHALL add every record from another `attempts.jsonl` whose
+`(id, type)` pair isn't already in the ledger, and SHALL NOT change or drop existing records. The
+type is part of the key because a `reserve` and its `outcome` share an `id`. Importing the same
 source twice SHALL add nothing the second time. A file's count SHALL never go down because of an
 import.
+
+#### Scenario: Outcomes are imported
+
+- **WHEN** a ledger holding only a `reserve` with id `x.1` imports a source holding the `reserve`
+  and the `outcome` for `x.1`
+- **THEN** exactly the `outcome` is added
 
 #### Scenario: Re-import is a no-op
 

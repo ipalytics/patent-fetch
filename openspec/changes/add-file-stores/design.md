@@ -97,12 +97,11 @@ appear in config, logs, or error output.
 These must be settled before tasks are written. `specs/file-stores/spec.md` covers only the
 decisions above and is marked as needing more exploration.
 
-1. **Ledger location.** Options:
-   - A single runner, with the ledger kept on disk.
-   - The ledger in R2, using a conditional PUT (`If-Match`) as compare-and-swap.
-   - The ledger in D1 or behind a Worker.
-
-   This blocks live USPTO downloads, not the store work.
+1. **Ledger location.** Settled by `add-download-ledger`: a local append-only file with a lock, for
+   one runner. An R2 backend (create-only records, plus a lease) follows this change as its own
+   change, and comes before any second runner. It must check R2's conditional PUT and LIST
+   consistency first. This still blocks live USPTO downloads until the ledger is built, not the
+   store work.
 
 2. **Cloud key layout.** Design keys for how R2 will be read, not just to mirror the source names.
    That covers:

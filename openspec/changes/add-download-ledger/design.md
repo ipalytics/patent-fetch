@@ -28,7 +28,7 @@ safely, even if their counts are perfect.
 ### Append-only records, not a rewritten document
 
 `attempts.jsonl` is append-only. Each line is a record, and merging two copies is a union by
-`id`. We considered three layouts:
+`(id, type)`, because a `reserve` and its `outcome` share an `id`. We considered three layouts:
 
 | Layout                                                      | How                                                   | Why not                                                                                                         |
 | ----------------------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -41,12 +41,21 @@ safely, even if their counts are perfect.
 ```
  append reserve{id, file, at} + fsync
    --> key blocked by a 429 ? outcome{sent:false, key-blocked}, exit 2
-   --> count(file) over the last 365 days, minus sent:false   (includes this reservation)
-   --> earlier attempt not ok and no --allow-repeat ? outcome{sent:false, needs-allow-repeat}, exit 2
-   --> count > 15 ? outcome{sent:false, quota-cap}
-   --> two quota-429s for this file in different weeks, no --allow-repeat ? outcome{sent:false, likely-capped}
+   --> count(file) over the count window, minus sent:false   (includes this reservation)
+   --> count > 15 ? outcome{sent:false, quota-cap}, skip the file, exit 2 at the end
+   --> two quota-429s for this file in different weeks, no --allow-repeat ? outcome{sent:false, likely-capped}, skip the file, exit 2 at the end
+   --> earlier-line attempt not ok and no --allow-repeat ? outcome{sent:false, needs-allow-repeat}, exit 2
    --> otherwise send, then outcome{sent:true, result}   (a 429 here: result quota-429, stop the run)
 ```
+
+The order puts the cap first, so a capped file always shows its manual link. `key-blocked` and
+`needs-allow-repeat` stop the run at once. `quota-cap` and `likely-capped` belong to one file, so
+the run goes on with the rest of the batch and exits 2 at the end if any file was refused. A
+capped file shouldn't stop a 4,100-file batch. Whether to continue is the download command's call,
+and the ledger only reports the refusal.
+
+"Earlier" in the `needs-allow-repeat` check means an earlier line of the file, not an earlier
+timestamp, so the new reservation never refuses itself.
 
 Counting after the reservation, not before, keeps the cap correct even with no lock. Take two
 runners reserving the same file. Each one's write finishes before its own count, so whichever
@@ -79,11 +88,14 @@ lease.
   contains the API key's value, as the spike's logger does.
 - **`v`:** lets a later format be read alongside this one.
 
-### Year window: the last 365 days
+### Year window: the earlier of 365 days ago and Jan 1
 
-Whether ODP means a calendar year or a rolling year isn't documented. The last 365 days always
-include the current calendar year so far, so this count is at least as high as either reading. It
-uses the local clock, which is enough on one machine.
+Whether ODP means a calendar year or a rolling year isn't documented. The window starts at the
+earlier of `now - 365 days` and Jan 1 00:00 UTC of the current year, so it covers both readings and
+the count is at least as high as either. Plain "365 days" falls short on Dec 31 of a leap year,
+when Jan 1 is 365 days back and a reservation from then would still count against a calendar year.
+A reservation dated exactly at the start counts. It uses the local clock, which is enough on one
+machine. The window math and the reset math live in `lib/dates.mjs`.
 
 ### Cap fixed at 15
 
@@ -132,18 +144,32 @@ page shows counters for the two weekly quotas only, none for bulk downloads.
 - **Stale locks:** a lock is stale only when it names this host and `process.kill(pid, 0)` throws
   `ESRCH`. A lock from another host is always busy, because a data dir on a shared or synced folder
   is exactly the split-brain case.
+- **Taking over a stale lock:** rename it to `ledger.lock.stale.<runId>`, then create the new lock
+  with `wx`. A rename is atomic, so one starter wins, and the loser gets `ENOENT`, re-reads the lock,
+  and sees it busy. The taker then reads the moved file. If it isn't the holder judged stale (a
+  live lock replaced the stale one between the read and the rename), it restores it with `link()`
+  and reports busy. A narrow race remains there, and it's accepted: the lock only covers ODP's
+  one-call-at-a-time term, and the cap stays correct without it because of reserve-then-count.
 - **`--on-busy`:** `stop` by default, which exits 2. `wait` polls every 5 s until `--wait-max`
   (default `30m`), then exits 2.
 - **`ledger unlock`:** the manual escape hatch.
+- **Signals:** SIGINT and SIGTERM abort an in-flight download, delete the partial file, append a
+  `sent: true`, `result: "aborted"` outcome, release the lock, and exit 2. A second signal exits at
+  once with no outcome, which leaves the reservation unresolved. It still counts, and it needs
+  `--allow-repeat`.
 - **Readers:** `ledger status` doesn't take the lock. Appends are whole lines and only the last
   line can be torn, so reading during a write is safe.
 
 ### Torn lines
 
 Each record is appended as one `write` of the full line plus `\n`, then `fsync`, before any send.
-A crash can only leave a partial _last_ line. That reservation never finished being written, so no
-send followed it, and it's safe to ignore. A bad line anywhere else means the file was damaged, so
-the command stops rather than guess at a count.
+A crash can only leave a partial _last_ line, a fragment with no newline. That reservation never
+finished being written, so no send followed it, and it's safe to drop. Readers ignore the fragment
+with a warning. The first append by a command holding the lock truncates the file back to its last
+newline, with a warning giving the fragment's length, so the new record never lands on the fragment
+and turns it into a corrupt middle line. A fragment with no newline isn't a line, so this doesn't
+break "never rewrite a line". A bad line anywhere else means the file was damaged, so the command
+stops rather than guess at a count.
 
 ### Manual download link
 
@@ -185,9 +211,14 @@ comes from the file's `complete.sourceUrl`, with the API prefix removed, when it
 
 ### CLI shape
 
-- **Parsing:** `ledger` entries in the `COMMANDS` table from `add-list-command`, parsed with
-  `node:util` `parseArgs`: `ledger init | status | import | unlock`.
-- **Subcommands also include** `ledger unblock`.
+- **Parsing:** one `ledger` entry in the `COMMANDS` table from `add-list-command`, parsed with
+  `node:util` `parseArgs`. The table has neither nested commands nor positionals today, so an entry
+  gains optional `subcommands` (`init | status | import | unlock | unblock`) and a declared
+  positionals shape (`import <path>`, `status [<product>/<file>]`), which turns on
+  `allowPositionals`. An unknown subcommand is a usage error (exit 1).
+- **Stop errors:** a new `StopError` in `lib/errors.mjs`, for "stopped for the user". The CLI prints
+  it as `patent-fetch: <message>` and exits 2, as it does for `UsageError` with exit 1. A missing
+  ledger, a busy lock, a corrupt line, and a refusal are all stop errors.
 - **Shared flags:** `--data-dir` and `--key-label`, as shared option objects spread into each
   command's `options`. Boolean flags such as `--allow-repeat` mean widening `Command.options`, which
   is string-only today. The lock flags `--on-busy` and `--wait-max`
@@ -197,6 +228,9 @@ comes from the file's `complete.sourceUrl`, with the API prefix removed, when it
   `blockState`, and `import`, with an injectable clock for tests. The download command in a later
   change calls `reserve`, then the check, then `recordOutcome`. On any 429 it records `quota-429`
   (or `recordBlock` for a call that isn't a download) and ends the run with exit 2.
+- **`lib/dates.mjs`:** gains `yearWindowStart`, `nextResetAfter` (the first Sunday 00:00 UTC after a
+  time), and `resetWeek` (which reset week a time falls in, for `likely-capped`). AGENTS.md keeps
+  date math there.
 
 ### Quota cost
 
