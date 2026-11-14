@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { apiUrl, humanUrl } from "../lib/urls.mjs";
+import { apiUrl, webUrl } from "../lib/urls.mjs";
 
 const path = "PTGRXML/2024/ipg240102.zip";
 
-test("humanUrl", () => {
+test("webUrl", () => {
   assert.equal(
-    humanUrl(path),
+    webUrl(path),
     "https://data.uspto.gov/ui/datasets/products/files/PTGRXML/2024/ipg240102.zip",
   );
 });

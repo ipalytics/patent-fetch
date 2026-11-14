@@ -60,7 +60,7 @@ lib/actions/list.mjs      list({type, country, from, to, today}) -> {rows, notic
 lib/catalog.mjs           eras per type, week dates in a range, file names, revisions merge
 lib/catalog-data.mjs      SNAPSHOT_DATE, REVISIONS
 lib/dates.mjs             parse YYYY / YYYY-MM / YYYY-MM-DD as a range bound, UTC helpers
-lib/urls.mjs              humanUrl(path), apiUrl(path) - the only place the templates live
+lib/urls.mjs              webUrl(path), apiUrl(path) - the only place the templates live
 lib/errors.mjs            UsageError
 lib/index.mjs             re-exports for import
 ```
@@ -131,8 +131,14 @@ None. `list` makes no upstream requests and reads no key.
   download change checks the live listing before any request.
 - [Revisions posted after 2026-11-08 are missing] → The stderr notice says so for ranges past the
   snapshot. A maintainer-run `catalog refresh` is listed as future work.
-- [The website URL route changes] → The URL is printed for a person and costs no quota. The
-  template is one constant in `lib/urls.mjs`.
+- [The website URL route changes] → `list` only prints it. The template is one constant in
+  `lib/urls.mjs`.
+- [Opening `webUrl` hits a separate limit] → In a browser, the URL itself answers with JSON
+  `{"Location": "<signed URL>"}`, a short-lived CloudFront link on `data.uspto.gov/files/...`.
+  It needs the `aws-waf-token` cookie the site's challenge sets, so a plain HTTP client gets the
+  HTML app instead. After 8 requests for one file it answers 429, "Please wait 604800 seconds"
+  (checked 2026-11-14). Who that count is kept against, and whether it touches the API's 20 a
+  year, is unknown. `list` never requests it, and patent-fetch downloads only through `apiUrl`.
 - [A future naming change, like `pg` to `ipg` in 2005] → Add an era to the table. The fixture test
   catches it once a newer listing is captured.
 

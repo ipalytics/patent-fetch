@@ -60,6 +60,8 @@ Behavior changes go through OpenSpec: propose in `openspec/changes/`, implement,
   import JSON fixtures (`with { type: "json" }`); `lib` doesn't, for now.
 - **`UsageError` messages start with the flag** they're about (`--from: invalid date`). The caller
   passes the flag in, so `lib` never hard-codes flag names.
+- **Paths next to a module:** `join(import.meta.dirname, "...")`. Not `new URL(...).pathname`,
+  which keeps `%20`-style escapes. `import.meta.resolve` is for module specifiers, not files.
 - **Entry points** (`bin/`, `scripts/`) run behind `if (import.meta.main)` as
   `main(...).then(...).catch(...)`, setting `process.exitCode`, not calling `process.exit()`.
   `no-console` is a lint error; entry points disable it per file, with a reason.

@@ -1,1 +1,44 @@
 # Patent Fetch 📜
+
+Bulk download of USPTO full-text patent files from the Open Data Portal (ODP).
+
+## `list`
+
+Lists the weekly US full-text bulk files for a type and date range, as a JSON array on stdout. It
+makes no network calls and needs no API key.
+
+```sh
+patent-fetch list --year 2024                      # grants (the default type)
+patent-fetch list --type application --from 2024-03 --to 2024-06
+patent-fetch list --from 2026-10                   # --to defaults to today (UTC)
+patent-fetch list --to 1980                        # --from defaults to the first week
+patent-fetch list --from 2024-03 --to 2024-03 | jq -r '.[].file'
+```
+
+Dates take `YYYY`, `YYYY-MM`, or `YYYY-MM-DD`. With no range, `list` gives every file to date.
+Grants run from 1976-01-06 (Tuesdays), applications from 2001-03-15 (Thursdays). Each file looks
+like this:
+
+```json
+{
+  "date": "2023-07-13",
+  "type": "application",
+  "country": "US",
+  "product": "APPXML",
+  "file": "ipa230713_r1.zip",
+  "revision": "r1",
+  "webUrl": "https://data.uspto.gov/ui/datasets/products/files/APPXML/2023/ipa230713_r1.zip",
+  "apiUrl": "https://api.uspto.gov/api/v1/datasets/products/files/APPXML/2023/ipa230713_r1.zip"
+}
+```
+
+- `webUrl` is the file on the ODP website, for a browser. It answers with JSON holding a
+  short-lived signed download link (`{"Location": "https://data.uspto.gov/files/...?Expires=..."}`).
+  It has its own limit: after 8 requests for a file it answers 429 and asks you to wait 7 days.
+  Scripts get the site's HTML app instead, since the JSON needs a browser's AWS WAF token.
+- `apiUrl` is the bare API download URL, which needs an API key. A request redirects to the same
+  kind of signed link and counts as a download.
+- A revised week lists the original, then each revision (`r1`, `r2`). Revisions come from a catalog
+  snapshot, so a notice on stderr says when a range ends after it.
+
+Run `patent-fetch list --help` for every flag.

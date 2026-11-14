@@ -7,7 +7,7 @@ AGENTS.md as short rules before the next group starts.
 
 - [x] 1.1 Add an `npm test` script (`node --test test/`) and add it to `npm run check`. In
       AGENTS.md, add it to the Commands block and replace the "No tests yet" note.
-- [x] 1.2 Add `lib/urls.mjs` with the two templates as constants, plus `humanUrl(path)` and
+- [x] 1.2 Add `lib/urls.mjs` with the two templates as constants, plus `webUrl(path)` and
       `apiUrl(path)`. Verify with `test/urls.test.mjs`, using the spec's `ipg240102.zip` example.
 - [x] 1.3 Style review. Record agreed rules in AGENTS.md.
 - [x] 1.4 `npm run check` passes.
@@ -58,19 +58,19 @@ AGENTS.md as short rules before the next group starts.
 
 ## 5. `list` action and output
 
-- [ ] 5.1 Add `lib/actions/list.mjs`: `list({ type, country, from, to, today })` validates type,
+- [x] 5.1 Add `lib/actions/list.mjs`: `list({ type, country, year, from, to, today })` validates type,
       country, and range (`UsageError` for each spec usage case), clamps to `today`, builds rows
       with all spec fields in order, and returns notices for the snapshot and for an empty range.
       Verify with `test/list.test.mjs`, with `today` pinned to 2026-11-12, covering each
       `file-listing` scenario that doesn't need the CLI.
-- [ ] 5.2 Wire `list` into `bin/patent-fetch.mjs`: the flags `--type`, `--country`, `--year`,
+- [x] 5.2 Wire `list` into `bin/patent-fetch.mjs`: the flags `--type`, `--country`, `--year`,
       `--from`, and `--to`; a JSON array to stdout; notices to stderr. Add `list` to
       `lib/index.mjs` and drop the placeholder. Verify with CLI tests: the output parses with
       exactly the spec fields, the empty range (`[]`, stderr notice, exit 0), and that no API key
       is needed.
-- [ ] 5.3 Add a short `list` usage section to README.md. Verify its examples by running them.
-- [ ] 5.4 Style review. Record agreed rules in AGENTS.md.
-- [ ] 5.5 `npm run check` passes.
+- [x] 5.3 Add a short `list` usage section to README.md. Verify its examples by running them.
+- [x] 5.4 Style review. Record agreed rules in AGENTS.md.
+- [x] 5.5 `npm run check` passes.
 
 ## 6. Follow-on edits
 
