@@ -1,0 +1,20 @@
+schema: spec-driven
+
+context: |
+  patent-fetch is a bulk download CLI for USPTO Open Data Portal (ODP) bulk products. Node ESM,
+  JSDoc-typed, no runtime deps beyond the platform. AGENTS.md holds code style and commands.
+  Upstream quota is the hard constraint: each file allows 20 downloads per API key per year, and
+  a spent download can't be undone. Any design that adds or repeats a download request must say
+  how the request is counted and capped.
+  The API key comes from an environment variable only. It never appears in config, logs, or
+  requests to the signed-URL host.
+  Specs describe CLI behavior (flags, output, exit codes, files on disk), not lib internals.
+
+rules:
+  proposal:
+    - Keep it short and state what is out of scope.
+  design:
+    - Say what each upstream request costs in quota, if any.
+  tasks:
+    - Each task group ends with `npm run check` passing.
+    - Tests use fixtures or simulated responses, never live ODP calls.

@@ -37,12 +37,15 @@
     "lint:fix": "oxlint --fix",
     "format": "oxfmt --check",
     "format:fix": "oxfmt",
-    "check": "npm run lint && npm run check:types && npm run format",
+    "check": "npm run lint && npm run check:types && npm run format && npm run check:spec && npm test",
     "check:fix": "npm run lint:fix && npm run format:fix",
     "dep:check": "npx npm-check-updates",
-    "check:types": "tsc"
+    "check:types": "tsc",
+    "check:spec": "OPENSPEC_TELEMETRY=0 openspec validate --all --strict",
+    "test": "node --test test/"
   },
   "devDependencies": {
+    "@fission-ai/openspec": "1.17.0",
     "@types/node": "^26.6.6",
     "oxfmt": "^0.77.0",
     "oxlint": "^1.92.0",

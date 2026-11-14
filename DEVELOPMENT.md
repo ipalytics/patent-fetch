@@ -1,0 +1,55 @@
+# Development
+
+## Setup
+
+```sh
+nvm use
+npm install
+```
+
+`npm run check` runs lint, types, format, spec validation, and tests, and must pass before work is
+done.
+[AGENTS.md](AGENTS.md) has the full command list and the code rules, for humans and agents alike.
+
+## Specs with OpenSpec
+
+Behavior is specified with [OpenSpec](https://github.com/Fission-AI/OpenSpec), pinned as a
+devDependency. Run it as `npx openspec`; it isn't installed globally. Its Claude skills and `/opsx`
+commands are generated into `.claude/` and committed, so a fresh clone needs no setup.
+
+- `openspec/specs/`: what the CLI does today, one folder per capability.
+- `openspec/changes/`: proposed changes, each with a proposal, a design, spec deltas, and tasks.
+  Archiving a change merges its deltas into `specs/`.
+
+The loop, in Claude Code:
+
+1. `/opsx:explore`: optional, to think a change through before writing anything.
+2. `/opsx:propose <idea>`: drafts the change. Review and edit it before going on.
+3. `/opsx:apply`: implements the tasks.
+4. `/opsx:archive`: after `npm run check` passes, merges the specs and archives the change.
+
+Without Claude, the CLI does the same bookkeeping: `npx openspec list`, `show`, `status`, and
+`validate`.
+
+**Upgrading:** bump `@fission-ai/openspec`, run `npx openspec update`, and review the diff in
+`.claude/`. New skills or changed workflows may mean this file needs updating too.
+
+**Telemetry:** OpenSpec sends anonymous usage stats unless `OPENSPEC_TELEMETRY=0` is set.
+`npm run check:spec` and Claude sessions in this repo (via `.claude/settings.json`) set it. For your
+own shell, export it, or run `npx openspec config set telemetry.enabled false` once.
+
+## Refreshing the catalog
+
+`list` builds file names from rules, plus a list of revision files (`_r1`, `_r2`) taken from an ODP
+listing snapshot. To pick up revisions posted since, capture fresh listings and rebuild:
+
+1. Save the listings for `PTGRAPS`, `PTGRXML`, and `APPXML` as `<dir>/<product>.json`, each
+   `{ fetchedAt, files }`. This needs an API key and uses the metadata quota, not downloads.
+2. `node scripts/build-listing-fixture.mjs <dir>` rewrites `test/fixtures/odp-listing.json` and
+   `lib/catalog-data.mjs`, with no network calls.
+3. `npm test` checks that the naming rules still match every listed file.
+
+## Local notes
+
+`tmp-AGENTS.md` (gitignored, usually a symlink) adds private context for agents, such as a pointer
+to background research. It's optional, and the repo has to stand on its own without it.

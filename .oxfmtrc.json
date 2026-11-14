@@ -3,6 +3,8 @@
   "sortPackageJson": false,
   "ignorePatterns": [
     ".data",
+    ".claude/commands/opsx/**",
+    ".claude/skills/openspec-*/**",
     "projects/*/research/**",
     "!projects/*/research/tools/",
     "!projects/*/research/tools/**"
