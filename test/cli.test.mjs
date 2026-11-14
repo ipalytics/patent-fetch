@@ -130,3 +130,14 @@ test("list usage errors name the flag and leave stdout empty", async () => {
     assert.ok(stderr.startsWith(message), stderr);
   }
 });
+
+test("an unexpected error prints one stderr line and exits 1", async () => {
+  // Preload a module that makes Date.now throw a two-line error, so `list` fails unexpectedly.
+  const boom = `data:text/javascript,${encodeURIComponent(
+    "Date.now = () => { throw new Error('boom\\nsecond line'); };",
+  )}`;
+  await assert.rejects(
+    run(process.execPath, ["--import", boom, BIN, "list"], { env: { PATH: process.env.PATH } }),
+    { code: 1, stdout: "", stderr: "patent-fetch: unexpected error: boom\n" },
+  );
+});

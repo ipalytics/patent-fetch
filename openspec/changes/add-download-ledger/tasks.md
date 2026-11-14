@@ -1,5 +1,29 @@
 # Tasks
 
+## Review findings to resolve
+
+From the 2026-11-14 code review. Settle these in the design and spec (`/opsx:update`) before
+implementing.
+
+- Import merges by `id`, but an outcome shares its reservation's `id`, so a correct import drops
+  every outcome. Merge by `(id, type)`.
+- A torn last line is skipped, then the next append lands on the fragment and makes a corrupt middle
+  line. Decide how an append recovers (for example, start with a newline when the file doesn't end
+  in one).
+- Stale-lock takeover isn't atomic: two starters can both see the dead pid and both take the lock.
+- The unresolved-attempt check must count only _earlier_ attempts, or a new reservation refuses
+  itself.
+- `needs-allow-repeat` is checked before `quota-cap`, which hides the manual link for a capped
+  file. Also state the exit code after `quota-cap` and `likely-capped`.
+- "The last 365 days always include the calendar year so far" fails on Dec 31 of a leap year; say
+  whether a day exactly 365 days ago counts.
+- Say what happens to an in-flight download on SIGINT/SIGTERM, and what outcome is recorded.
+- The CLI needs nested dispatch (`ledger <sub>`) and positionals (`import <path>`,
+  `status <product>/<file>`); the `COMMANDS` table has neither.
+- Add a stop error the CLI maps to exit 2; today only `UsageError` exists.
+- Window and Sunday-reset math belongs in `lib/dates.mjs` (AGENTS.md); add a task for it.
+- `add-file-stores` design still lists Open Question 1 as open, though this change answers it.
+
 ## 1. CLI entries
 
 The CLI dispatch table, exit codes, `lib/urls.mjs`, and `npm test` come from `add-list-command`.
@@ -92,7 +116,7 @@ The CLI dispatch table, exit codes, `lib/urls.mjs`, and `npm test` come from `ad
       `unblock` and when a 429 is safe to clear), flags,
       exit codes, and the spike import step in README.md. Verify that the documented commands run
       as written against a temp data dir.
-- [ ] 5.8 `npm run check` passes.
+- [ ] 5.7 `npm run check` passes.
 
 ## Workflow follow-up
 

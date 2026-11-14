@@ -58,8 +58,9 @@ Behavior changes go through OpenSpec: propose in `openspec/changes/`, implement,
 - **Imports:** `node:` built-ins, a blank line, then local files.
 - **Tests assert literal expected values**, not values rebuilt from the code under test. Tests may
   import JSON fixtures (`with { type: "json" }`); `lib` doesn't, for now.
-- **`UsageError` messages start with the flag** they're about (`--from: invalid date`). The caller
-  passes the flag in, so `lib` never hard-codes flag names.
+- **`UsageError` messages start with the flag** they're about (`--from: invalid date`). Shared
+  helpers such as `parseBound` take the flag name from the caller; an action may name its own
+  options' flags.
 - **Paths next to a module:** `join(import.meta.dirname, "...")`. Not `new URL(...).pathname`,
   which keeps `%20`-style escapes. `import.meta.resolve` is for module specifiers, not files.
 - **Entry points** (`bin/`, `scripts/`) run behind `if (import.meta.main)` as

@@ -26,9 +26,9 @@ specified, before the download pipeline (`add-file-stores`) and before any live 
   nothing retries it. Every later send is refused until the next documented reset (Sunday 00:00
   UTC) or a manual `ledger unblock`. `ledger status` shows the block and when it lifts. A file that
   gets a 429 in two different weeks is flagged as probably at its yearly cap, with its manual link.
-- New commands: `ledger init`, `ledger status`, `ledger import`, and `ledger unblock`. Import does a
-  union merge by record id, from another ledger or from the spike's `ledger.json`, so the spike's 31
-  downloads count.
+- New commands: `ledger init`, `ledger status`, `ledger import`, `ledger unlock`, and
+  `ledger unblock`. Import does a union merge by record id, from another ledger or from the
+  spike's `ledger.json`, so the spike's 31 downloads count.
 - The record format and the way counting works are shaped so that an R2 backend can follow without
   a redesign (see design.md).
 

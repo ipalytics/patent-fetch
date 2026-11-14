@@ -181,9 +181,26 @@ test("a row has every field, in order", () => {
   ]);
 });
 
-test("dates never decrease", () => {
-  const got = dates({ from: "2026-01-01", to: "2026-01-31" });
-  assert.deepEqual(got, got.toSorted());
+test("rows are ordered by date, original before revisions", () => {
+  assert.deepEqual(
+    run({ from: "2026-01-01", to: "2026-01-31" }).rows.map((r) => [r.date, r.file, r.revision]),
+    [
+      ["2026-01-06", "ipg260106.zip", null],
+      ["2026-01-06", "ipg260106_r1.zip", "r1"],
+      ["2026-01-06", "ipg260106_r2.zip", "r2"],
+      ["2026-01-13", "ipg260113.zip", null],
+      ["2026-01-13", "ipg260113_r1.zip", "r1"],
+      ["2026-01-20", "ipg260120.zip", null],
+      ["2026-01-27", "ipg260127.zip", null],
+    ],
+  );
+});
+
+test("a range between two weeks says so", () => {
+  assert.deepEqual(run({ from: "2024-01-03", to: "2024-01-05" }), {
+    rows: [],
+    notices: ["no grant files from 2024-01-03 to 2024-01-05"],
+  });
 });
 
 test("no URL has a query string", () => {

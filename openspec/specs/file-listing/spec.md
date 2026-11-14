@@ -229,10 +229,16 @@ before `r2`.
 
 ### Requirement: Empty range
 
-A valid range with no files SHALL print `[]`, a stderr notice giving the type's first week, and
-exit 0.
+A valid range with no files SHALL print `[]` and a stderr notice, and exit 0. When the range ends
+before the type's first week, the notice SHALL give that week.
 
 #### Scenario: Before applications begin
 
 - **WHEN** the user runs `patent-fetch list --type application --year 2000`
 - **THEN** stdout is `[]`, stderr says applications start on 2001-03-15, and the exit code is 0
+
+#### Scenario: Between two weeks
+
+- **WHEN** the user runs `patent-fetch list --from 2024-01-03 --to 2024-01-05`
+- **THEN** stdout is `[]`, stderr says there are no grant files in that range, and the exit code is
+  0

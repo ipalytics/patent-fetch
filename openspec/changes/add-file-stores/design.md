@@ -122,3 +122,12 @@ decisions above and is marked as needing more exploration.
    First live ODP downloads during development use XML products (`PTGRXML`, `APPXML`), which may
    fall under the rate-limits page's "much higher limit" for XML files. That's unconfirmed: every
    listed file is a `.zip`. The ledger's cap of 15 still applies, so rotate across files.
+
+## Review findings to resolve
+
+From the 2026-11-14 code review.
+
+- Cloud verification is circular: a copy is checked against its own sha256 metadata, but a fresh
+  machine has no expected hash, since the listing gives size only.
+- Exit codes differ for similar stops: missing credentials exit 1, a missing ledger exits 2.
+- There's no `tasks.md` yet.
