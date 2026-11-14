@@ -57,6 +57,8 @@ Behavior changes go through OpenSpec: propose in `openspec/changes/`, implement,
   (generators, `this`).
 - **Imports:** `node:` built-ins, a blank line, then local files.
 - **Tests assert literal expected values**, not values rebuilt from the code under test.
+- **`UsageError` messages start with the flag** they're about (`--from: invalid date`). The caller
+  passes the flag in, so `lib` never hard-codes flag names.
 - **Dates are `YYYY-MM-DD` strings** (UTC calendar days). Convert to `Date` or ms only inside
   `lib/dates.mjs`.
 

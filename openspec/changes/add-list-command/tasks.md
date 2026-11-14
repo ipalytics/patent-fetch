@@ -20,16 +20,16 @@ AGENTS.md as short rules before the next group starts.
       weekday, and the day of the year. Invalid input throws `UsageError` naming the flag. Verify
       with `test/dates.test.mjs`: month and year bounds, 2024-02 ending on the 29th, `2024-13`
       and `2024-02-30` rejected.
-- [ ] 2.3 Style review. Record agreed rules in AGENTS.md.
-- [ ] 2.4 `npm run check` passes.
+- [x] 2.3 Style review. Record agreed rules in AGENTS.md.
+- [x] 2.4 `npm run check` passes.
 
 ## 3. CLI shell
 
-- [ ] 3.1 Replace the greeting in `bin/patent-fetch.mjs` with a dispatch table of
+- [x] 3.1 Replace the greeting in `bin/patent-fetch.mjs` with a dispatch table of
       `{name, options, help, run}`, top-level and per-command `--help`, `parseArgs` with
       `strict: true`, and exit codes 0, 1, and 2 (a one-line stderr message, no stack trace).
       Register `list` with a stub.
-- [ ] 3.2 Add `test/cli.test.mjs`, which spawns the CLI and checks each `cli` spec scenario: an
+- [x] 3.2 Add `test/cli.test.mjs`, which spawns the CLI and checks each `cli` spec scenario: an
       unknown subcommand, no subcommand, `--help`, `list --help`, an unknown flag, and that stdout
       is empty on errors.
 - [ ] 3.3 Style review. Record agreed rules in AGENTS.md.
