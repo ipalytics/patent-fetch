@@ -114,7 +114,8 @@ nothing for that file.
 ### Requirement: Manual download link
 
 The manual download link SHALL be `https://data.uspto.gov/ui/datasets/products/files/<path>` when
-the ledger holds the file's `path`. Otherwise it SHALL be the product page,
+the ledger holds the file's `path`, or when the file name is a `PTGRAPS`, `PTGRXML`, or `APPXML`
+weekly file whose path the `list` catalog builds. Otherwise it SHALL be the product page,
 `https://data.uspto.gov/bulkdata/datasets/<product in lower case>`. The link SHALL contain no key
 and no query string. It's for a person in a browser, and it's the same URL `list` prints as
 `webUrl`.
@@ -125,21 +126,16 @@ and no query string. It's for a person in a browser, and it's the same URL `list
 - **THEN** the link is
   `https://data.uspto.gov/ui/datasets/products/files/PTGRAPS/1986/pftaps19860624_wk25.zip`
 
+#### Scenario: Path from the catalog
+
+- **WHEN** the ledger has no `path` for `PTGRXML/ipg240102.zip`
+- **THEN** the link is `https://data.uspto.gov/ui/datasets/products/files/PTGRXML/2024/ipg240102.zip`
+
 #### Scenario: Path unknown
 
-- **WHEN** the ledger has no `path` for `PTGRXML/x.zip`
-- **THEN** the link is `https://data.uspto.gov/bulkdata/datasets/ptgrxml`, with a note that the file
+- **WHEN** the ledger has no `path` for `PTAPPCLM/x.zip`
+- **THEN** the link is `https://data.uspto.gov/bulkdata/datasets/ptappclm`, with a note that the file
   must be found on that page
-
-### Requirement: Link command
-
-`patent-fetch ledger link <product>/<file>` SHALL print the file's manual download link and exit 0,
-whether or not the file is capped. It SHALL read without the lock.
-
-#### Scenario: Link for a file below the cap
-
-- **WHEN** `ledger link PTGRAPS/pftaps19860624_wk25.zip` runs for a file with 1 counted attempt
-- **THEN** it prints the link and exits 0
 
 ### Requirement: Earlier unsuccessful attempts need --allow-repeat
 

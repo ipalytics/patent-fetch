@@ -65,7 +65,7 @@ lease.
 
 - **`file` and `path`:** counts are kept by `file` (`<product>/<fileName>`), which matches the
   spike's ids and ODP's per-file quota. `path` keeps the listing's year folder, which the manual
-  link needs.
+  link needs. For catalog products the year also comes from the file name, so `path` can be rebuilt.
 - **`runId`:** a compact UTC timestamp plus 4 random hex digits. It sorts by time and won't
   collide in practice.
 - **`result`:** for `sent: true`, one of `ok`, `rejected` (failed file checks), `quota-429`,
@@ -152,15 +152,18 @@ offers data products for download without an API key.
 
 - **Template:** `https://data.uspto.gov/ui/datasets/products/files/<path>`. It's the API's file path
   (`https://api.uspto.gov/api/v1/datasets/products/files/<path>`) under the website's `ui/` route.
-  It's `webUrl(path)` from `lib/urls.mjs`, the same URL `list` prints. The fallback is the product
-  page, `https://data.uspto.gov/bulkdata/datasets/<product>`.
+  It's `webUrl(path)` from `lib/urls.mjs`, the same URL `list` prints.
+- **Path:** the reservation's `path`, or else the `list` catalog's path for the file name, which
+  covers `PTGRAPS`, `PTGRXML`, and `APPXML`. Only other products fall back to the product page,
+  `https://data.uspto.gov/bulkdata/datasets/<product>`.
 - **Evidence:** one observation. The PTAPPCLM claims file downloaded in a logged-in browser from
   `.../ui/datasets/products/files/PTAPPCLM/2014/patent_claims_fulltext.csv.zip`. The same URL
   fetched without a browser session returned an AWS WAF challenge page. On 2026-11-14 a signed-out
   browser got JSON `{"Location": "<signed URL>"}` from such a URL, so the gate is the WAF token,
   not a login (inferred). So the link is for a person, and the tool never fetches it.
-- **Where it shows:** in the `quota-cap` refusal message, in `ledger status` rows for capped files,
-  and from `ledger link`. These are the places a user asks "what now".
+- **Where it shows:** in the `quota-cap` refusal message and in `ledger status` rows for capped
+  files. These are the places a user asks "what now". There's no `ledger link`: `list` prints
+  `webUrl` for any file.
 - **One place to change:** both URL templates are constants in `lib/urls.mjs`, so a change on
   USPTO's side is a one-line fix.
 - **The website has its own limit.** After 8 requests for one file it answers 429, "Please wait
@@ -183,7 +186,7 @@ comes from the file's `complete.sourceUrl`, with the API prefix removed, when it
 ### CLI shape
 
 - **Parsing:** `ledger` entries in the `COMMANDS` table from `add-list-command`, parsed with
-  `node:util` `parseArgs`: `ledger init | status | link | import | unlock`.
+  `node:util` `parseArgs`: `ledger init | status | import | unlock`.
 - **Subcommands also include** `ledger unblock`.
 - **Shared flags:** `--data-dir` and `--key-label`, as shared option objects spread into each
   command's `options`. Boolean flags such as `--allow-repeat` mean widening `Command.options`, which
