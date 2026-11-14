@@ -21,6 +21,13 @@ test("type defaults to grant; application lists applications", () => {
   assert.deepEqual(new Set(apps.map((r) => r.product)), new Set(["APPXML"]));
 });
 
+test("country is case-insensitive and printed as US", () => {
+  assert.deepEqual(
+    new Set(run({ country: "us", year: "2024" }).rows.map((r) => r.country)),
+    new Set(["US"]),
+  );
+});
+
 test("usage errors", () => {
   for (const [opts, message] of /** @type {const} */ ([
     [{ type: "design", year: "2024" }, /^--type: /],

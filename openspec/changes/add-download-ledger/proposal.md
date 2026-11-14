@@ -19,7 +19,7 @@ specified, before the download pipeline (`add-file-stores`) and before any live 
 - A missing ledger stops any command that would send a download. It's never read as zero attempts.
   `patent-fetch ledger init` creates one.
 - When the ledger refuses a file at the cap, it prints a manual download link on the USPTO website,
-  for a user who is logged in there to fetch the file in a browser. `ledger status` shows the link
+  for a person to fetch the file in a browser. It's the URL `list` prints as `webUrl`. `ledger status` shows the link
   for capped files, and `ledger link` prints it for any file. To build it, each reservation records
   the listing's file path, including the year folder.
 - Any HTTP 429 blocks the key. The 429'd attempt is recorded as `quota-429`, the run stops, and
@@ -61,9 +61,9 @@ None.
 
 ## Impact
 
-- New `lib/` code for the ledger and the lock, and a first real CLI entry point in
-  `bin/patent-fetch.mjs` (subcommands, `--data-dir`, `--key-label`, exit codes).
-- First tests, in `test/*.test.mjs` run with `node --test`, plus an `npm test` script added to
-  `npm run check`.
+- New `lib/` code for the ledger and the lock. `ledger` commands join the CLI dispatch table
+  that `add-list-command` added in `bin/patent-fetch.mjs`, with shared `--data-dir` and
+  `--key-label` flags. Exit codes are the ones it defined.
+- Tests use the `node --test` setup from `add-list-command`.
 - No new dependencies.
 - `add-file-stores` design.md Open Question 1 is answered by this change and its R2 follow-up.

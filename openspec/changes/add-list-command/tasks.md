@@ -74,13 +74,14 @@ AGENTS.md as short rules before the next group starts.
 
 ## 6. Follow-on edits
 
-- [ ] 6.1 Ask the user whether to add CSV output (`--format json|csv`) in this change or list it
-      as future work. Update the proposal, spec, and tasks to match.
-- [ ] 6.2 Update `add-download-ledger`: its proposal and design say it creates the first CLI entry
+- [x] 6.1 Ask the user whether to add CSV output (`--format json|csv`) in this change or list it
+      as future work. Update the proposal, spec, and tasks to match. (Future work; README shows the
+      `jq` one-liner.)
+- [x] 6.2 Update `add-download-ledger`: its proposal and design say it creates the first CLI entry
       point. Change them to add `ledger` commands to this dispatch table, and to use
       `lib/urls.mjs` for the manual download link. Update its task 1.2 to match. Verify with
       `npm run check:spec`.
-- [ ] 6.3 `npm run check` passes.
+- [x] 6.3 `npm run check` passes.
 
 ## Workflow follow-up
 

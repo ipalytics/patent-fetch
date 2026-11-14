@@ -10,7 +10,8 @@ and a bare API URL for each, from a built-in catalog with no network calls.
 ### Requirement: Type and country
 
 `list` SHALL take `--type grant|application`, defaulting to `grant`, and `--country`, defaulting to
-`US`. `US` SHALL be the only country accepted. Any other type or country is a usage error.
+`US`. `US` SHALL be the only country accepted, in any case (`us` is `US`). Any other type or country
+is a usage error.
 
 #### Scenario: Default type
 
@@ -21,6 +22,11 @@ and a bare API URL for each, from a built-in catalog with no network calls.
 
 - **WHEN** the user runs `patent-fetch list --type application --year 2024`
 - **THEN** only application files are listed
+
+#### Scenario: Country in lower case
+
+- **WHEN** the user runs `patent-fetch list --country us --year 2024`
+- **THEN** the files are listed with `country` `US`
 
 #### Scenario: Unsupported country
 

@@ -30,8 +30,8 @@ work goes in small steps with a style review after each.
 - Any ODP request: listing, metadata, or download. This change spends no quota.
 - Countries other than US, and products other than weekly full-text grants and applications (no
   front-page subsets, images, PatentsView, or DTD and documentation files).
-- CSV output (`--format csv`). Decided at the end of this change: add it here or list it as
-  future work.
+- CSV output (`--format csv`). `jq` covers it:
+  `jq -r '.[] | [.date, .file, .apiUrl] | @csv'`. Possible future work.
 - File sizes in the catalog or the output. Possible future work.
 - A `catalog refresh` that picks up revisions posted after the snapshot from the live listing.
   Possible future work, run by a maintainer, not a user.

@@ -116,7 +116,8 @@ nothing for that file.
 The manual download link SHALL be `https://data.uspto.gov/ui/datasets/products/files/<path>` when
 the ledger holds the file's `path`. Otherwise it SHALL be the product page,
 `https://data.uspto.gov/bulkdata/datasets/<product in lower case>`. The link SHALL contain no key
-and no query string. It's for a user who is logged in on the USPTO website, in a browser.
+and no query string. It's for a person in a browser, and it's the same URL `list` prints as
+`webUrl`.
 
 #### Scenario: Link from a recorded path
 

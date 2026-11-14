@@ -13,6 +13,7 @@ patent-fetch list --type application --from 2024-03 --to 2024-06
 patent-fetch list --from 2026-10                   # --to defaults to today (UTC)
 patent-fetch list --to 1980                        # --from defaults to the first week
 patent-fetch list --from 2024-03 --to 2024-03 | jq -r '.[].file'
+patent-fetch list --year 2024 | jq -r '.[] | [.date, .file, .apiUrl] | @csv'   # CSV
 ```
 
 Dates take `YYYY`, `YYYY-MM`, or `YYYY-MM-DD`. With no range, `list` gives every file to date.

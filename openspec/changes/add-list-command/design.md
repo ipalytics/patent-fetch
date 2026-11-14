@@ -90,8 +90,8 @@ spec says. The action takes `today` as a parameter, so tests pin it.
 
 `list` prints one JSON array with 2-space indent. We chose an array over NDJSON because "JSON"
 output should parse as one document, and a full listing is at most about 2,700 rows. CSV is
-deferred. If added, it's about 15 lines of our own code (RFC 4180 quoting) behind
-`--format json|csv`, built from the same row objects.
+future work: `jq -r '.[] | [.date, .file, .apiUrl] | @csv'` covers it today. If added, it's about
+15 lines of our own code (RFC 4180 quoting) behind `--format json|csv`.
 
 ### Week of the year for `PTGRAPS`
 

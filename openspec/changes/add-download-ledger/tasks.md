@@ -1,14 +1,15 @@
 # Tasks
 
-## 1. Test harness and CLI skeleton
+## 1. CLI entries
 
-- [ ] 1.1 Add an `npm test` script (`node --test test/`) and add it to `npm run check`. Update the
-      Commands block and the "No tests yet" note in AGENTS.md. Verify with a trivial
-      `test/cli.test.mjs` that runs the CLI with `--help` and expects exit 0.
-- [ ] 1.2 Replace the greeting in `bin/patent-fetch.mjs` with `parseArgs`-based subcommand dispatch
-      (`ledger init | status | link | import | unlock | unblock`), the shared `--data-dir` and `--key-label` flags,
-      and exit codes 0, 1, and 2. Verify with tests: an unknown subcommand exits 1, and `--help`
-      lists the ledger commands.
+The CLI dispatch table, exit codes, `lib/urls.mjs`, and `npm test` come from `add-list-command`.
+
+- [ ] 1.1 In `bin/patent-fetch.mjs`, add shared option objects for `--data-dir` and `--key-label`,
+      and widen `Command.options` to allow boolean flags (`--allow-repeat`). Verify that `list`
+      tests still pass.
+- [ ] 1.2 Add `ledger init | status | link | import | unlock | unblock` to the `COMMANDS` table, with
+      help text. The manual download link is `webUrl(path)` from `lib/urls.mjs`. Verify with CLI
+      tests: an unknown `ledger` subcommand exits 1, and `--help` lists the ledger commands.
 - [ ] 1.3 `npm run check` passes.
 
 ## 2. Records and reading
