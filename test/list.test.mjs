@@ -63,6 +63,13 @@ test("--to alone starts at the first week", () => {
   });
 });
 
+test("a year below 0100 lists nothing, not 19xx", () => {
+  assert.deepEqual(run({ year: "0099" }), {
+    rows: [],
+    notices: ["no grant files in range; grants start on 1976-01-06"],
+  });
+});
+
 test("a year covers its weeks", () => {
   const got = run({ year: "2024" })
     .rows.filter((r) => r.revision === null)

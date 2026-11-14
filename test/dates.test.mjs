@@ -29,6 +29,14 @@ test("day bounds are the day itself", () => {
   assert.equal(to("2024-02-29"), "2024-02-29");
 });
 
+test("years below 0100 stay as given", () => {
+  assert.equal(from("0099"), "0099-01-01");
+  assert.equal(to("0099"), "0099-12-31");
+  assert.equal(to("0004-02"), "0004-02-29");
+  assert.equal(to("0001-02"), "0001-02-28");
+  assert.equal(dayOfYear("0099-12-31"), 365);
+});
+
 test("invalid dates throw UsageError naming the flag", () => {
   for (const value of ["2024-13", "2024-02-30", "2023-02-29", "2024-00", "24", "2024-1", "x"]) {
     assert.throws(() => from(value), { name: "UsageError", message: /^--from: / });
