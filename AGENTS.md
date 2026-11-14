@@ -56,9 +56,15 @@ Behavior changes go through OpenSpec: propose in `openspec/changes/`, implement,
 - **Arrow functions** (`export const f = () => ...`). Use `function` only where an arrow can't work
   (generators, `this`).
 - **Imports:** `node:` built-ins, a blank line, then local files.
-- **Tests assert literal expected values**, not values rebuilt from the code under test.
+- **Tests assert literal expected values**, not values rebuilt from the code under test. Tests may
+  import JSON fixtures (`with { type: "json" }`); `lib` doesn't, for now.
 - **`UsageError` messages start with the flag** they're about (`--from: invalid date`). The caller
   passes the flag in, so `lib` never hard-codes flag names.
+- **Entry points** (`bin/`, `scripts/`) run behind `if (import.meta.main)` as
+  `main(...).then(...).catch(...)`, setting `process.exitCode`, not calling `process.exit()`.
+  `no-console` is a lint error; entry points disable it per file, with a reason.
+- **CLI errors are one stderr line** starting `patent-fetch: `; unexpected ones add
+  `unexpected error: `.
 - **Dates are `YYYY-MM-DD` strings** (UTC calendar days). Convert to `Date` or ms only inside
   `lib/dates.mjs`.
 

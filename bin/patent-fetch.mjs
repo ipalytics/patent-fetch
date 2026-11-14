@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+/* oxlint-disable no-console -- the CLI writes results to stdout and messages to stderr */
+
 import { parseArgs } from "node:util";
 
 import { UsageError } from "../lib/errors.mjs";
@@ -87,11 +89,15 @@ const main = async (argv) => {
   return (await command.run(values)) ?? 0;
 };
 
-try {
-  process.exitCode = await main(process.argv.slice(2));
-} catch (err) {
-  const usage = err instanceof UsageError || isParseArgsError(err);
-  const message = err instanceof Error ? err.message : String(err);
-  console.error(`patent-fetch: ${usage ? "" : "unexpected error: "}${message.split("\n")[0]}`);
-  process.exitCode = 1;
+if (import.meta.main) {
+  main(process.argv.slice(2))
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((err) => {
+      const usage = err instanceof UsageError || isParseArgsError(err);
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`patent-fetch: ${usage ? "" : "unexpected error: "}${message.split("\n")[0]}`);
+      process.exitCode = 1;
+    });
 }

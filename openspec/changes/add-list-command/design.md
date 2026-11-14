@@ -100,17 +100,18 @@ the four `_wk53` weeks (in 1980, 1985, 1991, and 1996, each with a Tuesday on De
 
 ### The fixture is the proof
 
-`test/fixtures/odp-listing-2026-11-08.json` holds each product's data file names from the captured
-listings, names only (about 60 KB), with the capture date. Tests check that:
+`test/fixtures/odp-listing.json` holds each product's data file paths from the captured listings
+(about 160 KB, one per line), with the capture date. Tests check that:
 
 - the catalog's names for each product's full range equal the fixture's originals exactly, with
   none missing and none extra;
 - `REVISIONS` equals the fixture's `_r` names;
 - the spec scenarios hold, with `today` pinned.
 
-Tests read the fixture with `fs/promises`, never the network. The fixture is built once from the
-raw listing captures (`fetchedAt` 2026-11-08T06:36Z), which stay outside the repo. Building it
-makes no requests.
+Tests import the fixture as JSON, never the network. `scripts/build-listing-fixture.mjs` builds
+it, and `lib/catalog-data.mjs`, from raw listing captures (`fetchedAt` 2026-11-08T06:36Z), which
+stay outside the repo. Building makes no requests. A refresh is a new capture, run by hand with the
+key (metadata quota only, no downloads), then the script.
 
 ### Small steps with style reviews
 

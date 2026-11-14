@@ -32,26 +32,29 @@ AGENTS.md as short rules before the next group starts.
 - [x] 3.2 Add `test/cli.test.mjs`, which spawns the CLI and checks each `cli` spec scenario: an
       unknown subcommand, no subcommand, `--help`, `list --help`, an unknown flag, and that stdout
       is empty on errors.
-- [ ] 3.3 Style review. Record agreed rules in AGENTS.md.
-- [ ] 3.4 `npm run check` passes.
+- [x] 3.3 Style review. Record agreed rules in AGENTS.md.
+- [x] 3.4 `npm run check` passes.
 
 ## 4. Catalog
 
-- [ ] 4.1 Create `test/fixtures/odp-listing-2026-11-08.json` from the 2026-11-08 listing captures
-      for `PTGRAPS`, `PTGRXML`, and `APPXML` (outside the repo; ask the user for the path). Keep
-      only data files (`fileTypeText: "Data"`), with only `fileName` and the path from
-      `fileDownloadURI` after `/files/`, plus the capture date. Verify it has 1,356, 1,315, and
-      1,385 entries.
-- [ ] 4.2 Add `lib/catalog-data.mjs` exporting `SNAPSHOT_DATE = "2026-11-08"` and the 64 revision
+- [x] 4.1 Create `test/fixtures/odp-listing.json` from the 2026-11-08 listing captures for
+      `PTGRAPS`, `PTGRXML`, and `APPXML` (outside the repo; ask the user for the path). Keep
+      only data files (`fileTypeText: "Data"`), each as its path from `fileDownloadURI` after
+      `/files/` (the file name is its last segment), plus the capture date. Verify it has 1,356,
+      1,315, and 1,385 entries.
+- [x] 4.2 Add `lib/catalog-data.mjs` exporting `SNAPSHOT_DATE = "2026-11-08"` and the 64 revision
       file names as a JSDoc-typed array. Verify with a test that it equals the fixture's `_r`
       names.
-- [ ] 4.3 Add `lib/catalog.mjs`: era tables per type (product, first and last week, name rule),
+- [x] 4.3 Add `lib/catalog.mjs`: era tables per type (product, first and last week, name rule),
       week dates in a range, the `PTGRAPS` `_wk` number, the path with the year from the name,
       and revisions merged after their original. Verify with `test/catalog.test.mjs`: for each
       product, the generated originals over its full listed range equal the fixture's originals
       exactly, and every fixture path equals the generated path.
-- [ ] 4.4 Style review. Record agreed rules in AGENTS.md.
-- [ ] 4.5 `npm run check` passes.
+- [x] 4.4 Style review. Record agreed rules in AGENTS.md.
+- [x] 4.5 `npm run check` passes.
+- [x] 4.6 Add `scripts/build-listing-fixture.mjs <captures-dir>`, which rebuilds the fixture and
+      `lib/catalog-data.mjs` from raw captures with no network calls. Document the refresh in
+      DEVELOPMENT.md. Verify it reproduces the committed fixture byte for byte.
 
 ## 5. `list` action and output
 
