@@ -60,7 +60,7 @@ lib/actions/list.mjs      list({type, country, from, to, today}) -> {rows, notic
 lib/catalog.mjs           eras per type, week dates in a range, file names, revisions merge
 lib/catalog-data.mjs      SNAPSHOT_DATE, REVISIONS
 lib/dates.mjs             parse YYYY / YYYY-MM / YYYY-MM-DD as a range bound, UTC helpers
-lib/urls.mjs              humanUrl(path), apiUrl(path) - the only place the templates live
+lib/urls.mjs              webUrl(path), apiUrl(path) - the only place the templates live
 lib/errors.mjs            UsageError
 lib/index.mjs             re-exports for import
 ```
@@ -90,8 +90,8 @@ spec says. The action takes `today` as a parameter, so tests pin it.
 
 `list` prints one JSON array with 2-space indent. We chose an array over NDJSON because "JSON"
 output should parse as one document, and a full listing is at most about 2,700 rows. CSV is
-deferred. If added, it's about 15 lines of our own code (RFC 4180 quoting) behind
-`--format json|csv`, built from the same row objects.
+future work: `jq -r '.[] | [.date, .file, .apiUrl] | @csv'` covers it today. If added, it's about
+15 lines of our own code (RFC 4180 quoting) behind `--format json|csv`.
 
 ### Week of the year for `PTGRAPS`
 
@@ -100,17 +100,18 @@ the four `_wk53` weeks (in 1980, 1985, 1991, and 1996, each with a Tuesday on De
 
 ### The fixture is the proof
 
-`test/fixtures/odp-listing-2026-11-08.json` holds each product's data file names from the captured
-listings, names only (about 60 KB), with the capture date. Tests check that:
+`test/fixtures/odp-listing.json` holds each product's data file paths from the captured listings
+(about 160 KB, one per line), with the capture date. Tests check that:
 
 - the catalog's names for each product's full range equal the fixture's originals exactly, with
   none missing and none extra;
 - `REVISIONS` equals the fixture's `_r` names;
 - the spec scenarios hold, with `today` pinned.
 
-Tests read the fixture with `fs/promises`, never the network. The fixture is built once from the
-raw listing captures (`fetchedAt` 2026-11-08T06:36Z), which stay outside the repo. Building it
-makes no requests.
+Tests import the fixture as JSON, never the network. `scripts/build-listing-fixture.mjs` builds
+it, and `lib/catalog-data.mjs`, from raw listing captures (`fetchedAt` 2026-11-08T06:36Z), which
+stay outside the repo. Building makes no requests. A refresh is a new capture, run by hand with the
+key (metadata quota only, no downloads), then the script.
 
 ### Small steps with style reviews
 
@@ -130,8 +131,14 @@ None. `list` makes no upstream requests and reads no key.
   download change checks the live listing before any request.
 - [Revisions posted after 2026-11-08 are missing] → The stderr notice says so for ranges past the
   snapshot. A maintainer-run `catalog refresh` is listed as future work.
-- [The website URL route changes] → The URL is printed for a person and costs no quota. The
-  template is one constant in `lib/urls.mjs`.
+- [The website URL route changes] → `list` only prints it. The template is one constant in
+  `lib/urls.mjs`.
+- [Opening `webUrl` hits a separate limit] → In a browser, the URL itself answers with JSON
+  `{"Location": "<signed URL>"}`, a short-lived CloudFront link on `data.uspto.gov/files/...`.
+  It needs the `aws-waf-token` cookie the site's challenge sets, so a plain HTTP client gets the
+  HTML app instead. After 8 requests for one file it answers 429, "Please wait 604800 seconds"
+  (checked 2026-11-14). Who that count is kept against, and whether it touches the API's 20 a
+  year, is unknown. `list` never requests it, and patent-fetch downloads only through `apiUrl`.
 - [A future naming change, like `pg` to `ipg` in 2005] → Add an era to the table. The fixture test
   catches it once a newer listing is captured.
 

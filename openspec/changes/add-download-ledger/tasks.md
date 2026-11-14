@@ -1,14 +1,15 @@
 # Tasks
 
-## 1. Test harness and CLI skeleton
+## 1. CLI entries
 
-- [ ] 1.1 Add an `npm test` script (`node --test test/`) and add it to `npm run check`. Update the
-      Commands block and the "No tests yet" note in AGENTS.md. Verify with a trivial
-      `test/cli.test.mjs` that runs the CLI with `--help` and expects exit 0.
-- [ ] 1.2 Replace the greeting in `bin/patent-fetch.mjs` with `parseArgs`-based subcommand dispatch
-      (`ledger init | status | link | import | unlock | unblock`), the shared `--data-dir` and `--key-label` flags,
-      and exit codes 0, 1, and 2. Verify with tests: an unknown subcommand exits 1, and `--help`
-      lists the ledger commands.
+The CLI dispatch table, exit codes, `lib/urls.mjs`, and `npm test` come from `add-list-command`.
+
+- [ ] 1.1 In `bin/patent-fetch.mjs`, add shared option objects for `--data-dir` and `--key-label`,
+      and widen `Command.options` to allow boolean flags (`--allow-repeat`). Verify that `list`
+      tests still pass.
+- [ ] 1.2 Add `ledger init | status | import | unlock | unblock` to the `COMMANDS` table, with
+      help text. The manual download link is `webUrl(path)` from `lib/urls.mjs`. Verify with CLI
+      tests: an unknown `ledger` subcommand exits 1, and `--help` lists the ledger commands.
 - [ ] 1.3 `npm run check` passes.
 
 ## 2. Records and reading
@@ -35,10 +36,12 @@
       attempt that wasn't ok or has no outcome, and no allow-repeat). Verify with tests for the
       14th to 15th (allowed), the 15th to 16th (refused), allow-repeat still being capped, and the
       reservation being on disk before "send" is returned. Use a fake sender, with no network.
-- [ ] 3.3 Add `lib/ledger/link.mjs`, with both URL templates as constants: the file link from
-      `path`, and the product page as a fallback. Make the `quota-cap` refusal message include the
-      link. Verify with tests: a recorded path gives the `ui/` link, no path gives the product page
-      in lower case, and the refusal message holds the link.
+- [ ] 3.3 Add `lib/ledger/link.mjs`: the manual link is `webUrl(path)` from `lib/urls.mjs`, with
+      `path` from the record, else from a new `lib/catalog.mjs` lookup by file name, else the
+      product page. Make the `quota-cap` refusal message include the link and say the website
+      allows a few tries per file. Verify with tests: a recorded path, a catalog path
+      (`PTGRXML/ipg240102.zip` with no record), a non-catalog product's page in lower case, and
+      the refusal message.
 - [ ] 3.4 Add the 429 rules: `recordOutcome` accepts `quota-429`, `recordBlock` appends a `block`
       record, and `blockState` returns whether the key is blocked and when it lifts (the first Sunday
       00:00 UTC after the latest 429 not followed by an `unblock`). `reserve` refuses with
@@ -76,18 +79,16 @@
       records. When the key is blocked, it first prints the 429's time and when the block lifts.
       Verify with tests, including a capped file's row, a blocked key, and status while another
       runner's lock is present.
-- [ ] 5.3 `ledger link <product>/<file>` prints the manual link without taking the lock, and exits 0. Verify with tests for a file with a recorded path, and an unknown file that falls back to
-      the product page.
-- [ ] 5.4 `ledger import <path>` takes the lock and union-merges by id from an `attempts.jsonl`. It
+- [ ] 5.3 `ledger import <path>` takes the lock and union-merges by id from an `attempts.jsonl`. It
       creates the ledger if missing. Verify with tests that a re-import adds 0 and that counts
       never go down.
-- [ ] 5.5 Detect and import the spike `ledger.json` format, with ids from sha256(file + "\n" +
+- [ ] 5.4 Detect and import the spike `ledger.json` format, with ids from sha256(file + "\n" +
       at), and `path` from `complete.sourceUrl` when present. Verify with a sanitized fixture of
       31 files, one attempt each: every file has a count of 1, files with a source URL have a
       `path`, and a re-import adds 0.
-- [ ] 5.6 Add `ledger unblock`: takes the lock and appends an `unblock` record, or exits 0 with a
+- [ ] 5.5 Add `ledger unblock`: takes the lock and appends an `unblock` record, or exits 0 with a
       note when the key isn't blocked. Verify with tests for both.
-- [ ] 5.7 Document the `ledger` commands (including `link` and when to use the manual link, and
+- [ ] 5.6 Document the `ledger` commands (including when to use the manual link, and
       `unblock` and when a 429 is safe to clear), flags,
       exit codes, and the spike import step in README.md. Verify that the documented commands run
       as written against a temp data dir.
@@ -103,6 +104,6 @@
 - Adopting a manually downloaded file (from the manual link) belongs with adopting existing files:
   check its size and hash against the listing, record its source as `manual`, and make no ODP
   request. Add it to `add-file-stores` or its own change.
-- Ryan checks the manual link for one capped-style file in a logged-in browser, to confirm the
-  `ui/` template beyond the one PTAPPCLM observation.
+- The `ui/` template is confirmed beyond PTAPPCLM: on 2026-11-14 a signed-out browser got JSON
+  with a signed link for a `PTGRXML` file, and a 429 after 8 requests for it.
 - Archive after review.

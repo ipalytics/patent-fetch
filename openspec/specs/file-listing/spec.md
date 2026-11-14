@@ -1,16 +1,17 @@
-# Spec Delta
+# file-listing Specification
 
 ## Purpose
 
 Lists the weekly US full-text bulk files that cover a type and a date range, with a website URL
 and a bare API URL for each, from a built-in catalog with no network calls.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Type and country
 
 `list` SHALL take `--type grant|application`, defaulting to `grant`, and `--country`, defaulting to
-`US`. `US` SHALL be the only country accepted. Any other type or country is a usage error.
+`US`. `US` SHALL be the only country accepted, in any case (`us` is `US`). Any other type or country
+is a usage error.
 
 #### Scenario: Default type
 
@@ -22,6 +23,11 @@ and a bare API URL for each, from a built-in catalog with no network calls.
 - **WHEN** the user runs `patent-fetch list --type application --year 2024`
 - **THEN** only application files are listed
 
+#### Scenario: Country in lower case
+
+- **WHEN** the user runs `patent-fetch list --country us --year 2024`
+- **THEN** the files are listed with `country` `US`
+
 #### Scenario: Unsupported country
 
 - **WHEN** the user runs `patent-fetch list --country EP --year 2024`
@@ -29,9 +35,9 @@ and a bare API URL for each, from a built-in catalog with no network calls.
 
 ### Requirement: Date range
 
-`list` SHALL require either `--year YYYY` or `--from`, optionally with `--to`. `--year Y` SHALL mean
-`--from Y --to Y`. Combining `--year` with `--from` or `--to`, giving `--to` without `--from`, or
-giving none of them is a usage error.
+`list` SHALL take either `--year YYYY`, or `--from` and `--to`, each optional. `--year Y` SHALL
+mean `--from Y --to Y`. A missing `--from` SHALL mean the type's first week, and a missing `--to`
+today. Combining `--year` with `--from` or `--to` is a usage error.
 
 #### Scenario: Year
 
@@ -40,8 +46,14 @@ giving none of them is a usage error.
 
 #### Scenario: No range
 
+- **GIVEN** today is 2026-11-12
 - **WHEN** the user runs `patent-fetch list`
-- **THEN** stderr says a range is required and the exit code is 1
+- **THEN** every grant file from 1976-01-06 through 2026-11-10 is listed
+
+#### Scenario: Only an end
+
+- **WHEN** the user runs `patent-fetch list --to 1976-01-13`
+- **THEN** `pftaps19760106_wk01.zip` and `pftaps19760113_wk02.zip` are listed
 
 #### Scenario: Year and from together
 
@@ -73,12 +85,19 @@ is a usage error.
 
 A range SHALL end no later than today's date in UTC. `--to` defaults to today, and a later `--to`
 SHALL be clamped to today. A file dated today SHALL be listed, even though it may not be posted yet.
+A range that starts after today SHALL print `[]` and a stderr notice, and exit 0.
 
 #### Scenario: Open-ended range
 
 - **GIVEN** today is 2026-11-12
 - **WHEN** the user runs `patent-fetch list --from 2026-11`
 - **THEN** grant files for 2026-11-03 and 2026-11-10 are listed and none later
+
+#### Scenario: Starts after today
+
+- **GIVEN** today is 2026-11-12
+- **WHEN** the user runs `patent-fetch list --year 2027`
+- **THEN** stdout is `[]`, stderr says the range starts after today, and the exit code is 0
 
 #### Scenario: Future year
 
@@ -164,7 +183,7 @@ aren't known.
 ### Requirement: Download URLs
 
 Each file SHALL have a path `{product}/{year}/{file}`, where `year` is the four-digit year of the
-date in the file name. `humanUrl` SHALL be `https://data.uspto.gov/ui/datasets/products/files/{path}`
+date in the file name. `webUrl` SHALL be `https://data.uspto.gov/ui/datasets/products/files/{path}`
 and `apiUrl` SHALL be `https://api.uspto.gov/api/v1/datasets/products/files/{path}`.
 
 #### Scenario: Modern grant
@@ -190,7 +209,7 @@ contain a key or a query string.
 ### Requirement: Fields
 
 Each listed file SHALL have the fields `date` (`YYYY-MM-DD`), `type`, `country`, `product`, `file`,
-`revision`, `humanUrl`, and `apiUrl`. Files SHALL be ordered by date, then original before `r1`
+`revision`, `webUrl`, and `apiUrl`. Files SHALL be ordered by date, then original before `r1`
 before `r2`.
 
 #### Scenario: Ordered output

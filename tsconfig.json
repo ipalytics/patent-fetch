@@ -3,6 +3,8 @@
     "allowJs": true,
     "checkJs": true,
     "noEmit": true,
+    "noUncheckedIndexedAccess": true,
+    "resolveJsonModule": true,
     "lib": ["ESNext"],
     "module": "NodeNext",
     "moduleResolution": "nodenext",
@@ -11,6 +13,6 @@
     "target": "ESNext",
     "types": ["node"]
   },
-  "include": ["bin/**/*.mjs", "lib/**/*.mjs", "test/**/*.mjs"],
+  "include": ["bin/**/*.mjs", "lib/**/*.mjs", "scripts/**/*.mjs", "test/**/*.mjs"],
   "exclude": ["node_modules"]
 }

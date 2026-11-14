@@ -37,6 +37,17 @@ Without Claude, the CLI does the same bookkeeping: `npx openspec list`, `show`, 
 `npm run check:spec` and Claude sessions in this repo (via `.claude/settings.json`) set it. For your
 own shell, export it, or run `npx openspec config set telemetry.enabled false` once.
 
+## Refreshing the catalog
+
+`list` builds file names from rules, plus a list of revision files (`_r1`, `_r2`) taken from an ODP
+listing snapshot. To pick up revisions posted since, capture fresh listings and rebuild:
+
+1. Save the listings for `PTGRAPS`, `PTGRXML`, and `APPXML` as `<dir>/<product>.json`, each
+   `{ fetchedAt, files }`. This needs an API key and uses the metadata quota, not downloads.
+2. `node scripts/build-listing-fixture.mjs <dir>` rewrites `test/fixtures/odp-listing.json` and
+   `lib/catalog-data.mjs`, with no network calls.
+3. `npm test` checks that the naming rules still match every listed file.
+
 ## Local notes
 
 `tmp-AGENTS.md` (gitignored, usually a symlink) adds private context for agents, such as a pointer

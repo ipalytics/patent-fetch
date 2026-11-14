@@ -11,10 +11,10 @@ work goes in small steps with a style review after each.
 ## What Changes
 
 - New `patent-fetch list` command. It prints the weekly US full-text bulk files for a type and a
-  date range, each with a website (human) download URL and a bare ODP API download URL.
+  date range, each with a website URL and a bare ODP API download URL.
 - Inputs: `--type grant|application` (default `grant`), `--country US` (the default and the only
-  value accepted), and either `--year YYYY` or `--from` with an optional `--to`. Dates take
-  `YYYY`, `YYYY-MM`, or `YYYY-MM-DD`.
+  value accepted), and either `--year YYYY` or `--from` and `--to`, which default to the type's first
+  week and today. Dates take `YYYY`, `YYYY-MM`, or `YYYY-MM-DD`.
 - Output is one JSON array on stdout.
 - The file list comes from a built-in catalog: a naming rule per bulk product plus a static list of
   known revision files (`_r1`, `_r2`). The command makes no network calls and needs no API key.
@@ -30,8 +30,8 @@ work goes in small steps with a style review after each.
 - Any ODP request: listing, metadata, or download. This change spends no quota.
 - Countries other than US, and products other than weekly full-text grants and applications (no
   front-page subsets, images, PatentsView, or DTD and documentation files).
-- CSV output (`--format csv`). Decided at the end of this change: add it here or list it as
-  future work.
+- CSV output (`--format csv`). `jq` covers it:
+  `jq -r '.[] | [.date, .file, .apiUrl] | @csv'`. Possible future work.
 - File sizes in the catalog or the output. Possible future work.
 - A `catalog refresh` that picks up revisions posted after the snapshot from the live listing.
   Possible future work, run by a maintainer, not a user.

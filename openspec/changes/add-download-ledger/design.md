@@ -2,8 +2,8 @@
 
 ## Context
 
-See proposal.md for why. The repo is a skeleton: `bin/patent-fetch.mjs` prints a greeting and
-`lib/` exports a placeholder. The only working ledger so far is the spike's `ledger.json`. It is
+See proposal.md for why. This builds on `add-list-command`: its CLI dispatch table, exit codes,
+`lib/urls.mjs`, and `node --test` setup. The only working ledger so far is the spike's `ledger.json`. It is
 one JSON document, rewritten atomically after each step, and it holds one attempt for each of 31
 files. ODP terms also allow only one API call at a time per key. So two runners can't share a key
 safely, even if their counts are perfect.
@@ -65,7 +65,7 @@ lease.
 
 - **`file` and `path`:** counts are kept by `file` (`<product>/<fileName>`), which matches the
   spike's ids and ODP's per-file quota. `path` keeps the listing's year folder, which the manual
-  link needs.
+  link needs. For catalog products the year also comes from the file name, so `path` can be rebuilt.
 - **`runId`:** a compact UTC timestamp plus 4 random hex digits. It sorts by time and won't
   collide in practice.
 - **`result`:** for `sent: true`, one of `ok`, `rejected` (failed file checks), `quota-429`,
@@ -152,15 +152,23 @@ offers data products for download without an API key.
 
 - **Template:** `https://data.uspto.gov/ui/datasets/products/files/<path>`. It's the API's file path
   (`https://api.uspto.gov/api/v1/datasets/products/files/<path>`) under the website's `ui/` route.
-  The fallback is the product page, `https://data.uspto.gov/bulkdata/datasets/<product>`.
+  It's `webUrl(path)` from `lib/urls.mjs`, the same URL `list` prints.
+- **Path:** the reservation's `path`, or else the `list` catalog's path for the file name, which
+  covers `PTGRAPS`, `PTGRXML`, and `APPXML`. Only other products fall back to the product page,
+  `https://data.uspto.gov/bulkdata/datasets/<product>`.
 - **Evidence:** one observation. The PTAPPCLM claims file downloaded in a logged-in browser from
   `.../ui/datasets/products/files/PTAPPCLM/2014/patent_claims_fulltext.csv.zip`. The same URL
-  fetched without a browser session returned an AWS WAF challenge page. So the link is for a person,
-  and the tool never fetches it.
-- **Where it shows:** in the `quota-cap` refusal message, in `ledger status` rows for capped files,
-  and from `ledger link`. These are the places a user asks "what now".
-- **One place to change:** both URL templates are constants in one module, so a change on USPTO's
-  side is a one-line fix.
+  fetched without a browser session returned an AWS WAF challenge page. On 2026-11-14 a signed-out
+  browser got JSON `{"Location": "<signed URL>"}` from such a URL, so the gate is the WAF token,
+  not a login (inferred). So the link is for a person, and the tool never fetches it.
+- **Where it shows:** in the `quota-cap` refusal message and in `ledger status` rows for capped
+  files. These are the places a user asks "what now". There's no `ledger link`: `list` prints
+  `webUrl` for any file.
+- **One place to change:** both URL templates are constants in `lib/urls.mjs`, so a change on
+  USPTO's side is a one-line fix.
+- **The website has its own limit.** After 8 requests for one file it answers 429, "Please wait
+  604800 seconds" (seen 2026-11-14). Who that count is kept against (IP, token, or everyone) is
+  unknown. The refusal message should say the link allows a few tries, not unlimited.
 - **Unknown:** whether a website download counts toward the API key's 20 a year. It doesn't use
   the key, so probably not, but that isn't documented. The ledger doesn't record website downloads,
   because it can't see them.
@@ -177,10 +185,12 @@ comes from the file's `complete.sourceUrl`, with the API prefix removed, when it
 
 ### CLI shape
 
-- **Parsing:** subcommands with `node:util` `parseArgs` and no dependency: `ledger init | status |
-  link | import | unlock`.
+- **Parsing:** `ledger` entries in the `COMMANDS` table from `add-list-command`, parsed with
+  `node:util` `parseArgs`: `ledger init | status | import | unlock`.
 - **Subcommands also include** `ledger unblock`.
-- **Shared flags:** `--data-dir` and `--key-label`. The lock flags `--on-busy` and `--wait-max`
+- **Shared flags:** `--data-dir` and `--key-label`, as shared option objects spread into each
+  command's `options`. Boolean flags such as `--allow-repeat` mean widening `Command.options`, which
+  is string-only today. The lock flags `--on-busy` and `--wait-max`
   apply to commands that append.
 - **Exit codes:** 0 ok, 1 usage or unexpected error, 2 stopped for the user.
 - **`lib/ledger.mjs`:** exposes `open`, `reserve`, `count`, `recordOutcome`, `recordBlock`,
