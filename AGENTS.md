@@ -2,10 +2,10 @@
 
 Notes for AI agents (and humans) working in this repo.
 
-## Write short
+## Write short, in US English
 
 Applies to this file, the README, and chat replies: start with the point, and **tighten what you
-edit instead of appending to it**.
+edit instead of appending to it**. Use US English everywhere: code, specs, docs, and replies.
 
 ## Local notes (optional)
 
@@ -49,6 +49,8 @@ Behavior changes go through OpenSpec: propose in `openspec/changes/`, implement,
   `tsc` (TypeScript 7, the native Go compiler a.k.a. tsgo) runs with `checkJs` + `strict` and emits
   nothing. Fix type errors properly instead of using
   `any`, `@ts-ignore`, or `@ts-expect-error`. If one is truly needed, add a comment saying why.
+- **One object argument.** Functions take a single destructured object (`list({ type, from, to })`),
+  not positional args. A function with one obvious argument may take it bare (`apiUrl(path)`).
 
 ## Dependencies
 

@@ -200,33 +200,18 @@ before `r2`.
 
 ### Requirement: JSON output
 
-By default, and with `--format json`, `list` SHALL print one JSON array of file objects to stdout.
-An original's `revision` SHALL be `null`.
+`list` SHALL print one JSON array of file objects to stdout. An original's `revision` SHALL be
+`null`.
 
-#### Scenario: Default format
+#### Scenario: JSON array
 
 - **WHEN** the user runs `patent-fetch list --year 2024`
 - **THEN** stdout parses as a JSON array whose objects have exactly the listed fields
 
-### Requirement: CSV output
-
-With `--format csv`, `list` SHALL print a header row of the field names, in the order listed under
-Fields, then one row per file, quoted per RFC 4180. An original's `revision` SHALL be empty.
-
-#### Scenario: CSV
-
-- **WHEN** the user runs `patent-fetch list --year 2024 --format csv`
-- **THEN** the first line is `date,type,country,product,file,revision,humanUrl,apiUrl`
-
-#### Scenario: Unknown format
-
-- **WHEN** the user runs `patent-fetch list --year 2024 --format xml`
-- **THEN** the exit code is 1
-
 ### Requirement: Empty range
 
-A valid range with no files SHALL print an empty result (`[]` for JSON, the header alone for CSV),
-a stderr notice giving the type's first week, and exit 0.
+A valid range with no files SHALL print `[]`, a stderr notice giving the type's first week, and
+exit 0.
 
 #### Scenario: Before applications begin
 

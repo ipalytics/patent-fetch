@@ -49,8 +49,8 @@ stderr and exit 1, with nothing written to stdout.
 
 #### Scenario: Unknown flag
 
-- **WHEN** the user runs `patent-fetch list --colour red`
-- **THEN** stderr names `--colour`, stdout is empty, and the exit code is 1
+- **WHEN** the user runs `patent-fetch list --color red`
+- **THEN** stderr names `--color`, stdout is empty, and the exit code is 1
 
 ### Requirement: Exit codes
 

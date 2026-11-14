@@ -56,19 +56,22 @@ import attributes. A revision's product and week come from its name, so the list
 
 ```
 bin/patent-fetch.mjs      argv (parseArgs), dispatch, help, formatting, stderr notices, exit codes
-lib/actions/list.mjs      list({type, country, from, to}, {today}) -> {rows, notices}
+lib/actions/list.mjs      list({type, country, from, to, today}) -> {rows, notices}
 lib/catalog.mjs           eras per type, week dates in a range, file names, revisions merge
 lib/catalog-data.mjs      SNAPSHOT_DATE, REVISIONS
 lib/dates.mjs             parse YYYY / YYYY-MM / YYYY-MM-DD as a range bound, UTC helpers
 lib/urls.mjs              humanUrl(path), apiUrl(path) - the only place the templates live
+lib/errors.mjs            UsageError
 lib/index.mjs             re-exports for import
 ```
 
 - **Actions are pure.** `list` takes validated options and `today`, and returns rows plus notices
   (for example "range ends after the snapshot"). `bin` decides where they print. Tests call the
   action directly, with no process spawning.
-- **Validation:** `lib` throws a `UsageError` (exported from `lib/actions/list.mjs` or a small
-  `lib/errors.mjs`) for a bad value. `bin` maps it to exit 1 and anything else to exit 1 with a
+- **One object argument.** Functions take one destructured object, as AGENTS.md says. A function
+  with one obvious argument takes it bare (`apiUrl(path)`). `today` is a field of the `list`
+  argument, not a second parameter.
+- **Validation:** `lib` throws a `UsageError` from `lib/errors.mjs` for a bad value. `bin` maps it to exit 1 and anything else to exit 1 with a
   one-line message. Exit 2 is defined now and first used by the ledger.
 - **Subcommands:** `bin` reads the first positional, looks it up in a table of
   `{name, options, help, run}`, then calls `parseArgs` with that command's options and
@@ -83,12 +86,12 @@ never shifts a week. "Today" is the UTC date. Around midnight in the US, that ca
 of US local time, which at most lists a file a few hours before it's posted. That's accepted, as the
 spec says. The action takes `today` as a parameter, so tests pin it.
 
-### JSON array by default, CSV by flag
+### JSON array, no `--format` yet
 
-`--format json` (the default) prints one JSON array with 2-space indent. We chose an array over
-NDJSON because "JSON" output should parse as one document, and a full listing is at most about
-2,700 rows. CSV is about 15 lines of our own code (RFC 4180 quoting), with no dependency. Both
-formats come from the same row objects, so their fields can't drift apart.
+`list` prints one JSON array with 2-space indent. We chose an array over NDJSON because "JSON"
+output should parse as one document, and a full listing is at most about 2,700 rows. CSV is
+deferred. If added, it's about 15 lines of our own code (RFC 4180 quoting) behind
+`--format json|csv`, built from the same row objects.
 
 ### Week of the year for `PTGRAPS`
 
@@ -105,7 +108,16 @@ listings, names only (about 60 KB), with the capture date. Tests check that:
 - `REVISIONS` equals the fixture's `_r` names;
 - the spec scenarios hold, with `today` pinned.
 
-Tests read the fixture with `fs/promises`, never the network.
+Tests read the fixture with `fs/promises`, never the network. The fixture is built once from the
+raw listing captures (`fetchedAt` 2026-11-08T06:36Z), which stay outside the repo. Building it
+makes no requests.
+
+### Small steps with style reviews
+
+This change sets the project's JavaScript style. Each task group is small and ends with a review:
+the user reads the diff, agreed corrections become short rules in AGENTS.md, and later groups
+follow them. Groups go from the smallest file outward: `urls`, then `dates`, the CLI shell, the
+catalog, and last the `list` action.
 
 ### Quota cost
 
