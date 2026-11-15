@@ -30,7 +30,7 @@ build `.d.ts` output or `types` exports.
 ## Specs
 
 Behavior changes go through OpenSpec: propose in `openspec/changes/`, implement, then archive into
-`openspec/specs/`. Workflow and setup are in [DEVELOPMENT.md](DEVELOPMENT.md).
+`openspec/specs/`. Workflow and setup are in [docs/development.md](docs/development.md).
 
 - Run the CLI as `npx openspec`. It's a pinned devDependency, not on `PATH`, even where a skill
   says plain `openspec`.

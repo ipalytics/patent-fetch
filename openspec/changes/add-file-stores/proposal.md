@@ -15,6 +15,11 @@ again, so a fresh machine or a re-run spends no quota on files we have.
 - Before any ODP request, a file is looked for on disk, then in the cloud store. A verified copy
   found in either fills the other, with no ODP request.
 - A file counts as done only when it's verified in every configured store.
+- Each verified file has a record (a sidecar on disk, object metadata in the cloud) holding the
+  listing's size and our sha256. A file with no record is checked once against ODP's product
+  listing. A file that fails a check is flagged, never downloaded again.
+- A file downloaded by hand from the ODP website and saved at its disk path is reused like any held
+  file, with no ODP download and no ledger record.
 
 ## Out of scope
 
@@ -40,3 +45,6 @@ None.
   environment variables only.
 - New code in `lib/` for stores, with one S3-compatible implementation.
 - Possibly one small dependency for S3 request signing (see design.md, Open Questions).
+- Product listing calls for files with no record. They use the API's general quota, not a file's
+  downloads.
+- A documented manual download process in docs/, for files the ledger refuses.

@@ -1,143 +1,222 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { promisify } from "node:util";
 
+import { BIN, cliWith, tempDir } from "./helpers.mjs";
+
 const run = promisify(execFile);
-const BIN = join(import.meta.dirname, "../bin/patent-fetch.mjs");
 
-/**
- * Run the CLI and capture its result, without throwing on a nonzero exit. The environment holds
- * only `PATH`, so no API key is ever set.
- *
- * @param {...string} args
- * @returns {Promise<{ code: number, stdout: string, stderr: string }>}
- */
-const cli = async (...args) => {
-  try {
-    const { stdout, stderr } = await run(process.execPath, [BIN, ...args], {
-      env: { PATH: process.env.PATH },
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    return { code: 0, stdout, stderr };
-  } catch (err) {
-    const { code, stdout, stderr } =
-      /** @type {{ code: number, stdout: string, stderr: string }} */ (err);
-    return { code, stdout, stderr };
-  }
-};
+/** @param {...string} args */
+const cli = (...args) => cliWith({}, ...args);
 
-test("no subcommand prints usage to stderr and exits 1", async () => {
-  const { code, stdout, stderr } = await cli();
-  assert.equal(code, 1);
-  assert.equal(stdout, "");
-  assert.match(stderr, /^Usage: patent-fetch <command>/);
-  assert.match(stderr, /^ {2}list /m);
-});
-
-test("unknown subcommand prints usage to stderr and exits 1", async () => {
-  const { code, stdout, stderr } = await cli("frobnicate");
-  assert.equal(code, 1);
-  assert.equal(stdout, "");
-  assert.match(stderr, /unknown command "frobnicate"/);
-  assert.match(stderr, /^ {2}list /m);
-});
-
-test("--help prints usage to stdout and exits 0", async () => {
-  const { code, stdout, stderr } = await cli("--help");
-  assert.equal(code, 0);
-  assert.equal(stderr, "");
-  assert.match(stdout, /^Usage: patent-fetch <command>/);
-  assert.match(stdout, /^ {2}list /m);
-});
-
-test("list --help prints flags and defaults to stdout and exits 0", async () => {
-  const { code, stdout, stderr } = await cli("list", "--help");
-  assert.equal(code, 0);
-  assert.equal(stderr, "");
-  assert.match(stdout, /^Usage: patent-fetch list/);
-  for (const flag of ["--type", "--country", "--year", "--from", "--to"]) {
-    assert.match(stdout, new RegExp(`^ {2}${flag} `, "m"));
-  }
-  assert.match(stdout, /default: grant/);
-  assert.match(stdout, /default: US/);
-});
-
-test("unknown flag names it on stderr, leaves stdout empty, and exits 1", async () => {
-  const { code, stdout, stderr } = await cli("list", "--color", "red");
-  assert.equal(code, 1);
-  assert.equal(stdout, "");
-  assert.equal(stderr, "patent-fetch: Unknown option '--color'\n");
-});
-
-test("missing flag value names it and exits 1", async () => {
-  const { code, stdout, stderr } = await cli("list", "--from");
-  assert.equal(code, 1);
-  assert.equal(stdout, "");
-  assert.match(stderr, /--from/);
-});
-
-test("list prints a JSON array of rows with exactly the spec fields, and needs no key", async () => {
-  const { code, stdout, stderr } = await cli("list", "--year", "2024");
-  assert.equal(code, 0);
-  assert.equal(stderr, "");
-  const rows = JSON.parse(stdout);
-  assert.ok(Array.isArray(rows));
-  assert.equal(rows.length, 55);
-  for (const row of rows) {
-    assert.deepEqual(Object.keys(row), [
-      "date",
-      "type",
-      "country",
-      "product",
-      "file",
-      "revision",
-      "webUrl",
-      "apiUrl",
-    ]);
-  }
-});
-
-test("list with an empty range prints [], a notice, and exits 0", async () => {
-  const { code, stdout, stderr } = await cli("list", "--type", "application", "--year", "2000");
-  assert.equal(code, 0);
-  assert.deepEqual(JSON.parse(stdout), []);
-  assert.equal(
-    stderr,
-    "patent-fetch: no application files in range; applications start on 2001-03-15\n",
-  );
-});
-
-test("list past the snapshot keeps the notice off stdout", async () => {
-  const { code, stdout, stderr } = await cli("list", "--year", "2026");
-  assert.equal(code, 0);
-  assert.ok(Array.isArray(JSON.parse(stdout)));
-  assert.equal(
-    stderr,
-    "patent-fetch: revisions posted after the catalog snapshot (2026-11-08) aren't known\n",
-  );
-});
-
-test("list usage errors name the flag and leave stdout empty", async () => {
-  for (const [args, message] of /** @type {const} */ ([
-    [["--from", "2024-13"], "patent-fetch: --from: invalid date"],
-    [["--country", "EP", "--year", "2024"], "patent-fetch: --country: only US is supported"],
-  ])) {
-    const { code, stdout, stderr } = await cli("list", ...args);
+describe("cli: help and usage", () => {
+  test("no subcommand prints usage to stderr and exits 1", async () => {
+    const { code, stdout, stderr } = await cli();
     assert.equal(code, 1);
     assert.equal(stdout, "");
-    assert.ok(stderr.startsWith(message), stderr);
-  }
+    assert.match(stderr, /^Usage: patent-fetch <command>/);
+    assert.match(stderr, /^ {2}list /m);
+  });
+
+  test("unknown subcommand prints usage to stderr and exits 1", async () => {
+    const { code, stdout, stderr } = await cli("frobnicate");
+    assert.equal(code, 1);
+    assert.equal(stdout, "");
+    assert.match(stderr, /unknown command "frobnicate"/);
+    assert.match(stderr, /^ {2}list /m);
+  });
+
+  test("--help prints usage to stdout and exits 0", async () => {
+    const { code, stdout, stderr } = await cli("--help");
+    assert.equal(code, 0);
+    assert.equal(stderr, "");
+    assert.match(stdout, /^Usage: patent-fetch <command>/);
+    assert.match(stdout, /^ {2}list /m);
+  });
+
+  test("list --help prints flags and defaults to stdout and exits 0", async () => {
+    const { code, stdout, stderr } = await cli("list", "--help");
+    assert.equal(code, 0);
+    assert.equal(stderr, "");
+    assert.match(stdout, /^Usage: patent-fetch list/);
+    for (const flag of ["--type", "--country", "--year", "--from", "--to"]) {
+      assert.match(stdout, new RegExp(`^ {2}${flag} `, "m"));
+    }
+    assert.match(stdout, /default: grant/);
+    assert.match(stdout, /default: US/);
+  });
+
+  test("ledger with no subcommand prints its usage to stderr and exits 1", async () => {
+    const { code, stdout, stderr } = await cli("ledger");
+    assert.equal(code, 1);
+    assert.equal(stdout, "");
+    assert.match(stderr, /^Usage: patent-fetch ledger <command>/);
+  });
+
+  test("an unknown ledger subcommand exits 1", async () => {
+    const { code, stderr } = await cli("ledger", "frob");
+    assert.equal(code, 1);
+    assert.match(stderr, /^patent-fetch: unknown command "ledger frob"/);
+  });
+
+  test("--help lists ledger, and ledger --help lists its commands", async () => {
+    assert.match((await cli("--help")).stdout, /^ {2}ledger /m);
+    const { code, stdout } = await cli("ledger", "--help");
+    assert.equal(code, 0);
+    for (const name of ["init", "status", "unlock", "unblock"]) {
+      assert.match(stdout, new RegExp(`^ {2}${name} `, "m"));
+    }
+    assert.match((await cli("ledger", "status", "--help")).stdout, /^ {2}--ledger-dir /m);
+  });
 });
 
-test("an unexpected error prints one stderr line and exits 1", async () => {
-  // Preload a module that makes Date.now throw a two-line error, so `list` fails unexpectedly.
-  const boom = `data:text/javascript,${encodeURIComponent(
-    "Date.now = () => { throw new Error('boom\\nsecond line'); };",
-  )}`;
-  await assert.rejects(
-    run(process.execPath, ["--import", boom, BIN, "list"], { env: { PATH: process.env.PATH } }),
-    { code: 1, stdout: "", stderr: "patent-fetch: unexpected error: boom\n" },
-  );
+describe("cli: flags and arguments", () => {
+  test("unknown flag names it on stderr, leaves stdout empty, and exits 1", async () => {
+    const { code, stdout, stderr } = await cli("list", "--color", "red");
+    assert.equal(code, 1);
+    assert.equal(stdout, "");
+    assert.equal(stderr, "patent-fetch: Unknown option '--color'\n");
+  });
+
+  test("missing flag value names it and exits 1", async () => {
+    const { code, stdout, stderr } = await cli("list", "--from");
+    assert.equal(code, 1);
+    assert.equal(stdout, "");
+    assert.match(stderr, /--from/);
+  });
+
+  test("an extra positional is a usage error starting with the command", async () => {
+    const { code, stdout, stderr } = await cli(
+      "ledger",
+      "status",
+      "PTGRXML/a.zip",
+      "PTGRXML/b.zip",
+      "--ledger-dir",
+      "x",
+    );
+    assert.equal(code, 1);
+    assert.equal(stdout, "");
+    assert.equal(stderr, 'patent-fetch: ledger status: unexpected argument "PTGRXML/b.zip"\n');
+  });
+
+  test("checkPositionals names a missing required positional", async () => {
+    const { checkPositionals } = await import("../bin/patent-fetch.mjs");
+    assert.throws(
+      () => checkPositionals({ command: "ledger show", declared: [{ name: "<file>" }], given: [] }),
+      { name: "UsageError", message: "ledger show: missing <file>" },
+    );
+    assert.doesNotThrow(() =>
+      checkPositionals({ command: "ledger show", declared: [{ name: "<file>" }], given: ["a/b"] }),
+    );
+  });
+
+  test("a positional on a command without positionals exits 1", async () => {
+    const { code, stdout, stderr } = await cli("list", "extra");
+    assert.equal(code, 1);
+    assert.equal(stdout, "");
+    assert.match(stderr, /^patent-fetch: Unexpected argument 'extra'/);
+  });
+
+  test("a ledger subcommand with no directory is a usage error starting --ledger-dir:", async () => {
+    for (const name of ["init", "status", "unlock", "unblock"]) {
+      const { code, stdout, stderr } = await cli("ledger", name, "--host", "a");
+      assert.equal(code, 1, name);
+      assert.equal(stdout, "");
+      assert.match(stderr, /^patent-fetch: --ledger-dir: required/);
+    }
+  });
+
+  test("an unknown source exits 1 with --source:", async () => {
+    const { code, stderr } = await cli(
+      "ledger",
+      "status",
+      "--ledger-dir",
+      "x",
+      "--source",
+      "nowhere",
+    );
+    assert.equal(code, 1);
+    assert.match(stderr, /^patent-fetch: --source: unknown source "nowhere"/);
+  });
+});
+
+describe("cli: list", () => {
+  test("list prints a JSON array of rows with exactly the spec fields, and needs no key", async () => {
+    const { code, stdout, stderr } = await cli("list", "--year", "2024");
+    assert.equal(code, 0);
+    assert.equal(stderr, "");
+    const rows = JSON.parse(stdout);
+    assert.ok(Array.isArray(rows));
+    assert.equal(rows.length, 55);
+    for (const row of rows) {
+      assert.deepEqual(Object.keys(row), [
+        "date",
+        "type",
+        "country",
+        "product",
+        "file",
+        "revision",
+        "webUrl",
+        "apiUrl",
+      ]);
+    }
+  });
+
+  test("list with an empty range prints [], a notice, and exits 0", async () => {
+    const { code, stdout, stderr } = await cli("list", "--type", "application", "--year", "2000");
+    assert.equal(code, 0);
+    assert.deepEqual(JSON.parse(stdout), []);
+    assert.equal(
+      stderr,
+      "patent-fetch: no application files in range; applications start on 2001-03-15\n",
+    );
+  });
+
+  test("list past the snapshot keeps the notice off stdout", async () => {
+    const { code, stdout, stderr } = await cli("list", "--year", "2026");
+    assert.equal(code, 0);
+    assert.ok(Array.isArray(JSON.parse(stdout)));
+    assert.equal(
+      stderr,
+      "patent-fetch: revisions posted after the catalog snapshot (2026-11-08) aren't known\n",
+    );
+  });
+
+  test("list usage errors name the flag and leave stdout empty", async () => {
+    for (const [args, message] of /** @type {const} */ ([
+      [["--from", "2024-13"], "patent-fetch: --from: invalid date"],
+      [["--country", "EP", "--year", "2024"], "patent-fetch: --country: only US is supported"],
+    ])) {
+      const { code, stdout, stderr } = await cli("list", ...args);
+      assert.equal(code, 1);
+      assert.equal(stdout, "");
+      assert.ok(stderr.startsWith(message), stderr);
+    }
+  });
+});
+
+describe("cli: exit codes", () => {
+  test("an unexpected error prints one stderr line and exits 1", async () => {
+    // Preload a module that makes Date.now throw a two-line error, so `list` fails unexpectedly.
+    const boom = `data:text/javascript,${encodeURIComponent(
+      "Date.now = () => { throw new Error('boom\\nsecond line'); };",
+    )}`;
+    await assert.rejects(
+      run(process.execPath, ["--import", boom, BIN, "list"], { env: { PATH: process.env.PATH } }),
+      { code: 1, stdout: "", stderr: "patent-fetch: unexpected error: boom\n" },
+    );
+  });
+
+  test("a StopError prints one stderr line and exits 2", async () => {
+    const dir = await tempDir();
+    const { code, stdout, stderr } = await cli("ledger", "status", "--ledger-dir", dir);
+    assert.equal(code, 2);
+    assert.equal(stdout, "");
+    assert.equal(
+      stderr,
+      `patent-fetch: no ledger at ${join(dir, "uspto", "default")}; run \`patent-fetch ledger init\` to create one\n`,
+    );
+  });
 });

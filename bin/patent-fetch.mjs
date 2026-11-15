@@ -2,22 +2,182 @@
 
 /* oxlint-disable no-console -- the CLI writes results to stdout and messages to stderr */
 
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 
+import {
+  formatStatus,
+  ledgerInit,
+  ledgerStatus,
+  ledgerUnblock,
+  ledgerUnlock,
+} from "../lib/actions/ledger.mjs";
 import { list } from "../lib/actions/list.mjs";
 import { todayUtc } from "../lib/dates.mjs";
-import { UsageError } from "../lib/errors.mjs";
+import { StopError, UsageError } from "../lib/errors.mjs";
+
+/** @typedef {{ type: "string", default?: string } | { type: "boolean", default?: boolean }} Option */
+/** @typedef {Record<string, string | boolean | undefined>} Values */
+
+/**
+ * @typedef {object} Positional
+ * @property {string} name as shown in help, such as `<product>/<file>`
+ * @property {boolean} [optional]
+ */
 
 /**
  * @typedef {object} Command
  * @property {string} name
- * @property {string} summary one line for the top-level usage
- * @property {Record<string, { type: "string", default?: string }>} options string flags only, for
- *   now; widen when a command needs a boolean flag
+ * @property {string} summary one line for the parent's usage
  * @property {string} help
- * @property {(values: Record<string, string | undefined>) => Promise<number | void>} run resolves to
- *   an exit code, or nothing for 0
+ * @property {Record<string, Option>} [options]
+ * @property {Positional[]} [positionals]
+ * @property {Command[]} [subcommands] a command with subcommands has no `run` of its own
+ * @property {(opts: { values: Values, positionals: string[] }) => Promise<number | void>} [run]
+ *   resolves to an exit code, or nothing for 0
  */
+
+/**
+ * @param {string | boolean | undefined} value
+ * @returns {string | undefined}
+ */
+const str = (value) => (typeof value === "string" ? value : undefined);
+
+/** @param {string} message */
+const warn = (message) => console.error(`patent-fetch: ${message}`);
+
+/** Prompts on stderr, so stdout holds only results. `undefined` when there's no terminal. */
+const terminalPrompt = () => {
+  if (!process.stdin.isTTY || !process.stderr.isTTY) {
+    return undefined;
+  }
+
+  return {
+    /** @param {string} question */
+    ask: async (question) => {
+      const rl = createInterface({ input: process.stdin, output: process.stderr });
+      try {
+        return await rl.question(question);
+      } finally {
+        rl.close();
+      }
+    },
+    /** @param {string} text */
+    say: (text) => console.error(text),
+  };
+};
+
+/** @type {Record<string, Option>} */
+const LEDGER_OPTIONS = {
+  "ledger-dir": { type: "string" },
+  source: { type: "string", default: "uspto" },
+  "key-label": { type: "string", default: "default" },
+  host: { type: "string" },
+};
+
+const LEDGER_OPTIONS_HELP = `  --ledger-dir <path>   Ledger directory (default: $PATENT_FETCH_LEDGER_DIR)
+  --source <name>       Data source whose rules apply (default: uspto)
+  --key-label <label>   Name for the API key or account (default: default)
+  --host <name>         This machine's host name (default: $PATENT_FETCH_HOST, else the
+                        name saved by "ledger init")
+  -h, --help            Show this help`;
+
+/** @param {Values} values */
+const ledgerArgs = (values) => ({
+  ledgerDir: str(values["ledger-dir"]),
+  source: str(values.source) ?? "uspto",
+  keyLabel: str(values["key-label"]) ?? "default",
+  host: str(values.host),
+  env: process.env,
+});
+
+/** @type {Command[]} */
+const LEDGER_COMMANDS = [
+  {
+    name: "init",
+    summary: "Choose this machine's host name and create its ledger file",
+    options: LEDGER_OPTIONS,
+    help: `Usage: patent-fetch ledger init [options]
+
+Choose this machine's host name and create its file,
+<ledger-dir>/<source>/<key-label>/attempts.<host>.jsonl. On a terminal it lists the host names
+already in use and asks for one. Without a terminal, --host is required.
+
+Options:
+${LEDGER_OPTIONS_HELP}`,
+    run: async ({ values }) => {
+      const { path, notices } = await ledgerInit({
+        ...ledgerArgs(values),
+        prompt: terminalPrompt(),
+      });
+      for (const notice of notices) {
+        warn(notice);
+      }
+
+      console.log(path);
+    },
+  },
+  {
+    name: "status",
+    summary: "Show counts, blocks, and each host's last record",
+    options: { ...LEDGER_OPTIONS, json: { type: "boolean" } },
+    positionals: [{ name: "<product>/<file>", optional: true }],
+    help: `Usage: patent-fetch ledger status [<product>/<file>] [options]
+
+Show each file's counted attempts, last attempt, unresolved attempts, and, for a capped file, its
+manual download link. With <product>/<file>, show that file's records. Reads without the lock.
+
+Options:
+  --json                Print JSON
+${LEDGER_OPTIONS_HELP}`,
+    run: async ({ values, positionals }) => {
+      const report = await ledgerStatus({ ...ledgerArgs(values), file: positionals[0], warn });
+      console.log(values.json ? JSON.stringify(report, null, 2) : formatStatus(report));
+    },
+  },
+  {
+    name: "unlock",
+    summary: "Remove this host's lock file by hand",
+    options: LEDGER_OPTIONS,
+    help: `Usage: patent-fetch ledger unlock [options]
+
+Remove this host's lock, ledger.<host>.lock. Use it only when no patent-fetch is running here.
+
+Options:
+${LEDGER_OPTIONS_HELP}`,
+    run: async ({ values }) => {
+      warn(await ledgerUnlock(ledgerArgs(values)));
+    },
+  },
+  {
+    name: "unblock",
+    summary: "Lift a block from an HTTP 429 before the weekly reset",
+    options: {
+      ...LEDGER_OPTIONS,
+      "on-busy": { type: "string", default: "stop" },
+      "wait-max": { type: "string", default: "30m" },
+    },
+    help: `Usage: patent-fetch ledger unblock [options]
+
+Append an "unblock" record, so a 429 no longer blocks the key. Use it only when you know the 429
+was a burst, such as another tool using the key at the same time.
+
+Options:
+  --on-busy <stop|wait> When another run holds the lock (default: stop)
+  --wait-max <time>     Longest wait with --on-busy wait, such as 90s, 30m, or 2h (default: 30m)
+${LEDGER_OPTIONS_HELP}`,
+    run: async ({ values }) => {
+      warn(
+        await ledgerUnblock({
+          ...ledgerArgs(values),
+          onBusy: str(values["on-busy"]),
+          waitMax: str(values["wait-max"]),
+          warn,
+        }),
+      );
+    },
+  },
+];
 
 /** @type {Command[]} */
 const COMMANDS = [
@@ -43,14 +203,35 @@ Options:
                               (default: the first week of the type)
   --to <date>                 Range end, same formats (default: today, UTC)
   -h, --help                  Show this help`,
-    run: async ({ type, country, year, from, to }) => {
-      const { rows, notices } = list({ type, country, year, from, to, today: todayUtc() });
+    run: async ({ values }) => {
+      const { rows, notices } = list({
+        type: str(values.type),
+        country: str(values.country),
+        year: str(values.year),
+        from: str(values.from),
+        to: str(values.to),
+        today: todayUtc(),
+      });
       for (const notice of notices) {
-        console.error(`patent-fetch: ${notice}`);
+        warn(notice);
       }
 
       console.log(JSON.stringify(rows, null, 2));
     },
+  },
+  {
+    name: "ledger",
+    summary: "Create and inspect the optional download ledger",
+    subcommands: LEDGER_COMMANDS,
+    help: `Usage: patent-fetch ledger <command> [options]
+
+The download ledger counts download attempts per file, so a file isn't requested past ODP's yearly
+quota. It's off unless a directory is given with --ledger-dir or PATENT_FETCH_LEDGER_DIR.
+
+Commands:
+${LEDGER_COMMANDS.map(({ name, summary }) => `  ${name.padEnd(9)}${summary}`).join("\n")}
+
+Run "patent-fetch ledger <command> --help" for a command's options.`,
   },
 ];
 
@@ -62,33 +243,78 @@ ${COMMANDS.map(({ name, summary }) => `  ${name.padEnd(8)}${summary}`).join("\n"
 Run "patent-fetch <command> --help" for a command's options.`;
 
 /**
+ * Check positional arguments against a command's declared ones.
+ *
+ * @param {{ command: string, declared?: Positional[], given: string[] }} opts `command` is the
+ *   full command name for messages, such as `ledger status`
+ * @throws {UsageError} starting with `command` when one is missing or extra
+ */
+export const checkPositionals = ({ command, declared = [], given }) => {
+  const required = declared.filter((p) => !p.optional);
+  const missing = required[given.length];
+  const extra = given[declared.length];
+
+  if (missing) {
+    throw new UsageError(`${command}: missing ${missing.name}`);
+  }
+  if (extra !== undefined) {
+    throw new UsageError(`${command}: unexpected argument "${extra}"`);
+  }
+};
+
+/**
  * @param {unknown} err
  * @returns {boolean}
  */
 const isParseArgsError = (err) =>
   err instanceof TypeError && "code" in err && String(err.code).startsWith("ERR_PARSE_ARGS_");
 
+/** @param {string} arg */
+const isHelp = (arg) => arg === "--help" || arg === "-h";
+
 /**
  * @param {string[]} argv
  * @returns {Promise<number>} exit code
  */
 const main = async (argv) => {
-  const [name, ...args] = argv;
-  if (name === "--help" || name === "-h") {
+  const [name, ...rest] = argv;
+  if (name !== undefined && isHelp(name)) {
     console.log(USAGE);
     return 0;
   }
 
-  const command = COMMANDS.find((c) => c.name === name);
+  let command = COMMANDS.find((c) => c.name === name);
   if (!command) {
     console.error(name ? `patent-fetch: unknown command "${name}"\n\n${USAGE}` : USAGE);
     return 1;
   }
 
-  const { values } = parseArgs({
+  let label = command.name;
+  let args = rest;
+  if (command.subcommands) {
+    const [subName, ...subArgs] = rest;
+    if (subName !== undefined && isHelp(subName)) {
+      console.log(command.help);
+      return 0;
+    }
+
+    const sub = command.subcommands.find((c) => c.name === subName);
+    if (!sub) {
+      const unknown = subName ? `patent-fetch: unknown command "${label} ${subName}"\n\n` : "";
+      console.error(`${unknown}${command.help}`);
+      return 1;
+    }
+
+    label = `${label} ${sub.name}`;
+    command = sub;
+    args = subArgs;
+  }
+
+  const { values, positionals } = parseArgs({
     args,
     options: { ...command.options, help: { type: "boolean", short: "h" } },
     strict: true,
+    allowPositionals: Boolean(command.positionals),
   });
   const { help, ...flags } = values;
   if (help) {
@@ -96,7 +322,9 @@ const main = async (argv) => {
     return 0;
   }
 
-  return (await command.run(flags)) ?? 0;
+  checkPositionals({ command: label, declared: command.positionals, given: positionals });
+
+  return (await command.run?.({ values: flags, positionals })) ?? 0;
 };
 
 if (import.meta.main) {
@@ -105,9 +333,16 @@ if (import.meta.main) {
       process.exitCode = code;
     })
     .catch((err) => {
+      const stop = err instanceof StopError;
       const usage = err instanceof UsageError || isParseArgsError(err);
-      const message = err instanceof Error ? err.message : String(err);
-      console.error(`patent-fetch: ${usage ? "" : "unexpected error: "}${message.split("\n")[0]}`);
-      process.exitCode = 1;
+      // parseArgs adds a hint about positionals after the first sentence; keep the sentence.
+      const message = (err instanceof Error ? err.message : String(err)).replace(
+        /\. To specify a positional argument.*$/s,
+        "",
+      );
+      console.error(
+        `patent-fetch: ${stop || usage ? "" : "unexpected error: "}${message.split("\n")[0]}`,
+      );
+      process.exitCode = stop ? 2 : 1;
     });
 }
