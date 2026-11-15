@@ -12,7 +12,8 @@ optional: a user who doesn't want one runs without it.
 - **The ledger is off by default.** It's on only when a ledger directory is given (`--ledger-dir` or
   `PATENT_FETCH_LEDGER_DIR`), and `--no-ledger` turns it off for a run. With it off, a download run
   tracks nothing, applies no cap, and prints one stderr line saying so. A 429 still stops the run.
-- A download ledger on local disk, one directory per API key label, holding one append-only file per
+- A download ledger on local disk, one directory per source and API key label
+  (`<ledger-dir>/<source>/<key-label>/`, with `--source` defaulting to `uspto`), holding one append-only file per
   host (`attempts.<host>.jsonl`). A host appends only to its own file, and reads take the union of
   all of them. So the directory can live in a git repo shared by machines that take turns, with no
   merge conflicts. Each attempt is written and flushed to disk before the request is sent.
@@ -21,6 +22,9 @@ optional: a user who doesn't want one runs without it.
   directory. Hostnames needn't be unique, so the tool never relies on the machine's hostname alone.
 - Timestamps are UTC, `YYYY-MM-DDTHH:mm:ss.sssZ`, validated on read. An append never writes a time
   earlier than the last one in the file.
+- Everything specific to USPTO's Open Data Portal (the cap, count window, reset time, what counts
+  as a quota hit, and the manual link) sits behind one policy module chosen by `--source`. Another
+  country's system could add a policy without changing storage or counting.
 - A file is refused once it has 15 counted attempts in the last 365 days. That covers both a
   calendar-year and a rolling-year reading of "20 a year".
 - An attempt with no recorded outcome (a crash between "recorded" and "sent") counts. A file with an
@@ -47,6 +51,8 @@ optional: a user who doesn't want one runs without it.
 
 ## Out of scope
 
+- Any source other than `uspto`. What other offices' bulk systems and quotas look like is a research
+  question, to settle when expansion is real.
 - Concurrent runs on two machines. Per-host files make taking turns safe, not overlapping. Between
   syncs, a host can't see the other's attempts, so a file fetched on both can exceed the cap. The
   R2 follow-up is the fix.
@@ -87,7 +93,7 @@ None.
 
 - New `lib/` code for the ledger and the lock. `ledger` commands join the CLI dispatch table
   that `add-list-command` added in `bin/patent-fetch.mjs`, with shared `--ledger-dir`,
-  `--key-label`, and `--host` flags. Exit codes are the ones it defined.
+  `--source`, `--key-label`, and `--host` flags. Exit codes are the ones it defined.
 - Tests use the `node --test` setup from `add-list-command`.
 - No new dependencies.
 - `add-file-stores` design.md Open Question 1 is answered by this change and its R2 follow-up, and

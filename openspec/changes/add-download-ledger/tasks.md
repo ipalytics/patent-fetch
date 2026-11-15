@@ -4,7 +4,7 @@
 
 The CLI dispatch table, exit codes, `lib/urls.mjs`, and `npm test` come from `add-list-command`.
 
-- [ ] 1.1 In `bin/patent-fetch.mjs`, add shared option objects for `--ledger-dir`, `--key-label`,
+- [ ] 1.1 In `bin/patent-fetch.mjs`, add shared option objects for `--ledger-dir`, `--source`, `--key-label`,
       and `--host`, and widen `Command.options` to allow boolean flags (`--allow-repeat`,
       `--no-ledger`). Verify that `list` tests still pass.
 - [ ] 1.2 Add nested dispatch and positionals to the `COMMANDS` table: an entry may carry
@@ -29,7 +29,7 @@ The CLI dispatch table, exit codes, `lib/urls.mjs`, and `npm test` come from `ad
       invalid records, a `path` holding a query string (rejected), a line holding a fake key, and
       timestamps: valid, a `+01:00` offset (rejected), no milliseconds (rejected), `2026-02-30`
       (rejected).
-- [ ] 2.2 Add `lib/ledger/files.mjs` to read a label's directory: every `attempts.*.jsonl`, with
+- [ ] 2.2 Add `lib/ledger/files.mjs` to read the ledger's directory: every `attempts.*.jsonl`, with
       the host name taken from the file name. Ignore and warn on a torn final fragment in any file, and
       fail with the file and line number on a bad line anywhere else. A file whose name part isn't
       a valid host name (a "conflicted copy") is still read, with a warning naming it. Take the union by
@@ -52,6 +52,12 @@ The CLI dispatch table, exit codes, `lib/urls.mjs`, and `npm test` come from `ad
       Verify with literal-value tests: mid-year, Dec 31 of a leap year (Jan 1 wins), the exact-start
       boundary, a 429 on Saturday 23:00 (reset at the next Sunday 00:00), and one exactly at Sunday
       00:00 (reset a week later).
+- [ ] 3.0a Add `lib/ledger/policy.mjs` with `policyFor(source)` and `lib/ledger/policy/uspto.mjs`
+      holding the ODP rules: the cap (15), the count window (from 3.0), the reset time (from 3.0),
+      what counts as a quota hit (HTTP 429), and the manual link (3.5). An unknown source is a usage
+      error starting `--source:`. Counting, storage, lock, and host code call the policy and don't
+      mention ODP. Verify with tests: `policyFor("uspto")` gives a cap of 15, a 429 is a quota hit
+      and a 500 isn't, and an unknown source is a usage error.
 - [ ] 3.1 Add `lib/ledger/enabled.mjs`: resolve whether the ledger is on and where, from
       `--ledger-dir`, then `PATENT_FETCH_LEDGER_DIR`, with `--no-ledger` winning, and no default
       directory. Add the one-line stderr notice for a run with the ledger off. Verify with tests: off
@@ -79,7 +85,7 @@ The CLI dispatch table, exit codes, `lib/urls.mjs`, and `npm test` come from `ad
       with an unresolved attempt getting `quota-cap`, an unresolved attempt from another host
       refusing, and the reservation being on disk before "send" is returned. Use a fake sender, with
       no network.
-- [ ] 3.5 Add `lib/ledger/link.mjs`: the manual link is `webUrl(path)` from `lib/urls.mjs`, with
+- [ ] 3.5 Add `lib/ledger/link.mjs`, which the USPTO policy's manual link calls: the manual link is `webUrl(path)` from `lib/urls.mjs`, with
       `path` from the record, else from a new `lib/catalog.mjs` lookup by file name, else the
       product page. Make the `quota-cap` refusal message include the link and say the website
       allows a few tries per file. Verify with tests: a recorded path, a catalog path
@@ -130,7 +136,7 @@ The CLI dispatch table, exit codes, `lib/urls.mjs`, and `npm test` come from `ad
 ## 5. Ledger commands
 
 - [ ] 5.1 `ledger init` chooses the host name, then creates
-      `<ledger-dir>/<key-label>/attempts.<host>.jsonl` and the directory if needed. On a terminal
+      `<ledger-dir>/<source>/<key-label>/attempts.<host>.jsonl` and the directory if needed. On a terminal
       it lists the host names already there and asks (with `node:readline/promises`) to confirm a
       suggestion or enter another, asking again on a taken or invalid name. With no terminal it
       requires `--host` (a usage error starting `--host:`). It refuses a name that already has a

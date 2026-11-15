@@ -34,20 +34,36 @@ that per-file quota isn't tracked.
 
 ### Requirement: Ledger location
 
-When on, the ledger SHALL live in `<ledger-dir>/<key-label>/`, holding one
-`attempts.<host>.jsonl` for each host and, while a runner holds it, `ledger.<host>.lock`.
-`--key-label` defaults to `default` and names the API key without being derived from it. A `ledger`
+When on, the ledger SHALL live in `<ledger-dir>/<source>/<key-label>/`, holding one
+`attempts.<host>.jsonl` for each host and, while a runner holds it, `ledger.<host>.lock`. A `ledger`
 subcommand with no ledger directory SHALL exit 1 with an error that starts `--ledger-dir:`.
 
 #### Scenario: Location
 
 - **WHEN** `patent-fetch ledger init --ledger-dir ./l --host studio` runs
-- **THEN** it creates `./l/default/attempts.studio.jsonl`
+- **THEN** it creates `./l/uspto/default/attempts.studio.jsonl`
+
+### Requirement: Sources and labels
+
+`--source` SHALL default to `uspto` and name the data source whose rules apply: the cap, count
+window, reset time, quota-hit detection, and manual link. `--key-label` SHALL default to `default`
+and name the account or API key without being derived from it. Different sources or labels SHALL be
+separate ledgers. An unknown source SHALL be a usage error starting `--source:`.
 
 #### Scenario: Separate labels are separate ledgers
 
 - **WHEN** attempts are recorded under `--key-label a`
 - **THEN** `ledger status --key-label b` doesn't count them
+
+#### Scenario: Separate sources are separate ledgers
+
+- **WHEN** attempts are recorded under `--source uspto`
+- **THEN** another source's directory doesn't count them, even for the same file name
+
+#### Scenario: Unknown source
+
+- **WHEN** `--source nowhere` is passed
+- **THEN** it exits 1 with an error starting `--source:`
 
 #### Scenario: No directory
 
@@ -187,7 +203,7 @@ current time and the last `at` in this host's file, so times never go backward w
 
 ### Requirement: Reads take the union of all hosts
 
-Counting, blocking, and status SHALL read every `attempts.*.jsonl` in the label's directory and
+Counting, blocking, and status SHALL read every `attempts.*.jsonl` in the ledger's directory and
 take the union. A record whose `(id, type)` appears in more than one file SHALL count once. Records
 SHALL be ordered by `at`, then host name (from the file name), then line number.
 
@@ -561,7 +577,7 @@ synced, so it SHALL say "last record", not "synced".
 
 ### Requirement: Odd file names are read with a warning
 
-A file in the label's directory that matches `attempts.*.jsonl` SHALL be read even when the part
+A file in the ledger's directory that matches `attempts.*.jsonl` SHALL be read even when the part
 between the dots isn't a valid host name, such as a sync service's "conflicted copy". Reading SHALL
 warn, naming the file. It SHALL NOT skip the file or stop, because the file holds real attempts.
 
@@ -588,7 +604,7 @@ record is less than 10 minutes old. `ledger status` SHALL flag such a host the s
 
 ### Requirement: Attempts from elsewhere
 
-Any `attempts.<name>.jsonl` in the label's directory SHALL be read like a host's file, whoever
+Any `attempts.<name>.jsonl` in the ledger's directory SHALL be read like a host's file, whoever
 wrote it, as long as its lines are valid records. There is no import command: attempts recorded
 elsewhere are brought in by writing records in this format to such a file. No host appends to a
 file that isn't its own.

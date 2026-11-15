@@ -48,10 +48,10 @@ held.
 ### One file per host
 
 Each machine appends only to its own `attempts.<host>.jsonl`, and reads take the union of every
-`attempts.*.jsonl` in the label's directory.
+`attempts.*.jsonl` in the ledger's directory.
 
 ```
-<ledger-dir>/<key-label>/
+<ledger-dir>/<source>/<key-label>/
   attempts.laptop.jsonl         only the machine named "laptop" appends here
   attempts.studio.jsonl         only the machine named "studio" appends here
   attempts.backup.jsonl         copied in by hand, read like any other, never appended to
@@ -221,6 +221,29 @@ lease.
   contains the API key's value.
 - **`v`:** lets a later format be read alongside this one.
 
+### Sources and the policy module
+
+Today there's one data source, USPTO's Open Data Portal, but other countries' systems may differ in
+whether there's a cap at all, the window, how a quota hit shows up, how a reset works, and what a
+"file" is. Two cheap choices keep that open without building for it:
+
+- **A source level in the path:** `<ledger-dir>/<source>/<key-label>/`, with `--source` defaulting to
+  `uspto`. Nothing is on disk yet, so this costs a path segment now, where later it would mean
+  moving files and renaming cloud keys. It also keeps one source's file names from colliding with
+  another's. Records carry no `source` field, since the directory says it. `--key-label` names an
+  account or API key, whichever the source uses. A `file` is `<product>/<fileName>`, read within its
+  source.
+- **One policy module per source:** `lib/ledger/policy/uspto.mjs` holds everything ODP-specific: the
+  cap (15), the count window (next section), the reset time (Sunday 00:00 UTC), what counts as a
+  quota hit (HTTP 429), and the manual link. `policyFor(source)` returns it, or a usage error for an
+  unknown source. The counting, storage, lock, and host code call the policy and never mention ODP.
+  A second source later adds a second policy file, with no change to the core. The result names
+  `quota-429` and the `block` record are ODP's today, and a new source decides then whether to reuse
+  them. Date math stays in `lib/dates.mjs`, which the policy calls.
+
+Other sources are out of scope here. What other offices' bulk systems and quotas look like is a
+research question, to settle when expansion is real.
+
 ### Year window: the earlier of 365 days ago and Jan 1
 
 Whether ODP means a calendar year or a rolling year isn't documented. The window starts at the
@@ -344,7 +367,7 @@ offers data products for download without an API key.
 - **Stop errors:** a new `StopError` in `lib/errors.mjs`, for "stopped for the user". The CLI prints
   it as `patent-fetch: <message>` and exits 2, as it does for `UsageError` with exit 1. A missing
   ledger, a busy lock, a corrupt line, and a refusal are all stop errors.
-- **Shared flags:** `--ledger-dir`, `--key-label`, and `--host`, as shared option objects spread
+- **Shared flags:** `--ledger-dir`, `--source`, `--key-label`, and `--host`, as shared option objects spread
   into each command's `options`, plus `--no-ledger` where a command sends downloads. `--ledger-dir`
   is separate from any download data directory, so the ledger can live in its own repo. Boolean
   flags such as `--allow-repeat` and `--no-ledger` mean widening `Command.options`, which is
@@ -367,7 +390,7 @@ No upstream requests. Every ledger operation is local file I/O. This change spen
 This is planned for after `add-file-stores`, which brings the S3 client and the R2 configuration.
 
 - **Layout:** one create-only object per record (`If-None-Match: *`):
-  `ledger/<label>/attempts/<product>/<file>/<isoTs>-<runId>.<seq>-<type>[-<sent>]`. Counting
+  `ledger/<source>/<label>/attempts/<product>/<file>/<isoTs>-<runId>.<seq>-<type>[-<sent>]`. Counting
   fields live in the key, so LIST alone gives the counts. The body holds the record.
 - **Before each send:** the count is a LIST of the file's prefix in R2. It is never taken from the
   disk mirror.
@@ -422,9 +445,9 @@ This is planned for after `add-file-stores`, which brings the S3 client and the 
 ## Migration Plan
 
 1. `patent-fetch ledger init --ledger-dir <dir> --key-label <label>` asks for this machine's host
-   name and creates its empty file.
+   name and creates its empty file in `<dir>/uspto/<label>/`.
 2. To bring in attempts recorded elsewhere, write them as records in the format above to a file
-   named `attempts.<name>.jsonl` in `<dir>/<label>/`. `ledger status` then counts them.
+   named `attempts.<name>.jsonl` in `<dir>/uspto/<label>/`. `ledger status` then counts them.
 3. On a second machine, pull the ledger repo and run `ledger init` there. It lists the existing host
    names, asks for a different one, and adds that machine's own file.
 
