@@ -147,11 +147,13 @@ Outcome results:
 - Reads take the union of every `attempts.*.jsonl`, ordered by (`at`, host, line). A record that
   appears twice, by `type` and `id`, is read once, so a copied file does no harm.
 - A torn last line, from a crash mid-write, is skipped with a warning and trimmed before this host's
-  next write. Any other bad line stops with exit 2, naming the file and line.
+  next write. Any other bad line stops with exit 2, naming the file and line, before anything is
+  appended.
 - Times never go backward within one file: a record's `at` is the later of now and the file's last
   `at`.
-- Before each write, a line containing the value of `USPTO_API_KEY` is refused, so a bug can't copy
-  the key into a file that may reach a git remote.
+- Before each write, a line containing the value of `USPTO_API_KEY`, or a URL with a query string
+  (a signed link's credentials), is refused. A bug can't copy either into a file that may reach a
+  git remote.
 
 ### Attempts from elsewhere
 

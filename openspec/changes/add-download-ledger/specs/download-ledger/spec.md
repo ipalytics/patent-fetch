@@ -483,7 +483,8 @@ code 2, naming the file and line, without changing any file.
 
 Ledger records SHALL NOT contain the API key, or the query string of any signed URL. Before each
 write, the ledger SHALL read the key from the environment variable the source's policy names,
-`USPTO_API_KEY` for `uspto`, and refuse to write a line that contains its value.
+`USPTO_API_KEY` for `uspto`, and refuse to write a line that contains its value, or a URL with a
+query string.
 
 #### Scenario: Key never written
 
@@ -494,6 +495,11 @@ write, the ledger SHALL read the key from the environment variable the source's 
 
 - **WHEN** `USPTO_API_KEY` is set and a record's `detail` contains its value
 - **THEN** nothing is written, and the command fails naming the guard, not the key
+
+#### Scenario: A line holding a signed URL is refused
+
+- **WHEN** a record's `detail` contains a URL with a query string, such as a signed download link
+- **THEN** nothing is written, and the command fails naming the guard, not the URL
 
 ### Requirement: One runner per host
 

@@ -193,4 +193,42 @@ describe("ledger files: appending", () => {
     );
     assert.equal(await readFile(path, "utf8"), "");
   });
+
+  test("append refuses a signed URL in detail, writing nothing", async () => {
+    const dir = await tempDir();
+    const path = join(dir, "attempts.a.jsonl");
+    await put({ path, text: "" });
+
+    await assert.rejects(
+      appendRecord({
+        path,
+        now: "2026-11-01T10:00:00.000Z",
+        build: (at) => ({
+          v: 1,
+          type: "block",
+          id: "r.b1",
+          at,
+          call: "listing",
+          detail: { location: "https://data.uspto.gov/files/x.zip?Expires=1&Signature=abc" },
+        }),
+        keyEnv: "USPTO_API_KEY",
+        warn: () => {},
+      }),
+      { message: "ledger: refused to write a record that contains a URL query string" },
+    );
+    assert.equal(await readFile(path, "utf8"), "");
+  });
+
+  test("append stops at a bad line anywhere in the file, writing nothing", async () => {
+    const dir = await tempDir();
+    const path = join(dir, "attempts.a.jsonl");
+    const text = `${jsonl([reserveRec({ id: "r.1", at: "2026-11-01T10:00:00.000Z" })])}not json\n${jsonl([reserveRec({ id: "r.2", at: "2026-11-01T11:00:00.000Z" })])}`;
+    await put({ path, text });
+
+    await assert.rejects(appendReserve({ path, now: "2026-11-02T10:00:00.000Z", id: "r.3" }), {
+      name: "StopError",
+      message: `${path}:2: invalid ledger record: not valid JSON`,
+    });
+    assert.equal(await readFile(path, "utf8"), text);
+  });
 });

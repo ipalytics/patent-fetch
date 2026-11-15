@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { assertNoKey, recordProblem } from "../lib/ledger/records.mjs";
+import { assertNoSecrets, recordProblem } from "../lib/ledger/records.mjs";
 import { outcomeRec, reserveRec } from "./helpers.mjs";
 
 const AT = "2026-11-15T09:30:12.310Z";
@@ -72,14 +72,35 @@ describe("ledger records: validation", () => {
   });
 });
 
-describe("ledger records: key guard", () => {
-  test("the key guard refuses a line holding the key, naming the variable only", () => {
+describe("ledger records: secrets guard", () => {
+  test("the guard refuses a line holding the key, naming the variable only", () => {
     const line = '{"detail":{"headers":{"X-API-KEY":"fake-key-123"}}}';
-    assert.throws(() => assertNoKey({ line, key: "fake-key-123", keyEnv: "USPTO_API_KEY" }), {
+    assert.throws(() => assertNoSecrets({ line, key: "fake-key-123", keyEnv: "USPTO_API_KEY" }), {
       message: "ledger: refused to write a record that contains the value of USPTO_API_KEY",
     });
-    assert.doesNotThrow(() => assertNoKey({ line, key: "other", keyEnv: "USPTO_API_KEY" }));
-    assert.doesNotThrow(() => assertNoKey({ line, key: undefined, keyEnv: "USPTO_API_KEY" }));
-    assert.doesNotThrow(() => assertNoKey({ line, key: "", keyEnv: "USPTO_API_KEY" }));
+    assert.doesNotThrow(() => assertNoSecrets({ line, key: "other", keyEnv: "USPTO_API_KEY" }));
+    assert.doesNotThrow(() => assertNoSecrets({ line, key: undefined, keyEnv: "USPTO_API_KEY" }));
+    assert.doesNotThrow(() => assertNoSecrets({ line, key: "", keyEnv: "USPTO_API_KEY" }));
+  });
+
+  test("the guard refuses a URL with a query string, anywhere in the line", () => {
+    for (const line of [
+      '{"detail":{"url":"https://data.uspto.gov/files/PTGRXML/2024/x.zip?Expires=1&Signature=abc"}}',
+      '{"detail":{"redirects":[{"to":"https://example.com/a?X-Amz-Signature=abc"}]}}',
+      '{"detail":{"location":"https://example.com/?a=1"}}',
+    ]) {
+      assert.throws(() => assertNoSecrets({ line, keyEnv: "USPTO_API_KEY" }), {
+        message: "ledger: refused to write a record that contains a URL query string",
+      });
+    }
+  });
+
+  test("the guard allows URLs without a query string, and a ? outside a URL", () => {
+    for (const line of [
+      '{"detail":{"url":"https://data.uspto.gov/files/PTGRXML/2024/x.zip","host":"data.uspto.gov"}}',
+      '{"detail":{"note":"why? no idea"}}',
+    ]) {
+      assert.doesNotThrow(() => assertNoSecrets({ line, keyEnv: "USPTO_API_KEY" }), line);
+    }
   });
 });

@@ -137,6 +137,18 @@ describe("ledger: counting", () => {
 });
 
 describe("ledger: reserve, then count", () => {
+  test("a bad line in another host's file stops reserve before anything is appended", async () => {
+    const { ledger, dir } = await setup();
+    const theirs = join(dir, "attempts.b.jsonl");
+    await put({ path: theirs, text: "not json\n" });
+
+    await assert.rejects(reserve({ ledger, file: FILE, path: PATH }), {
+      name: "StopError",
+      message: `${theirs}:1: invalid ledger record: not valid JSON`,
+    });
+    assert.equal(await readFile(join(dir, "attempts.a.jsonl"), "utf8"), "");
+  });
+
   test("the 15th attempt is allowed, and its reservation is on disk first", async () => {
     const { ledger, dir } = await setup({ files: { b: attempts({ n: 14 }) } });
     const r = await reserve({ ledger, file: FILE, path: PATH });
