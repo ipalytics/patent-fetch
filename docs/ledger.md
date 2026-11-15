@@ -97,6 +97,10 @@ A capped or likely capped file's refusal, and its `ledger status` row, show its 
 website, the same `webUrl` that `list` prints. Download it there in a browser. The website allows
 only a few tries per file, so use it sparingly.
 
+We don't think browser downloads count against the API key's quota. They work in a private window
+with no sign-in, so the website can track the IP address at most, not the key. So the ledger doesn't
+record them.
+
 ### HTTP 429
 
 Any 429 stops the run. With the ledger on, it also blocks the key until the next Sunday 00:00 UTC.
