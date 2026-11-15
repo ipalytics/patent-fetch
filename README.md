@@ -43,3 +43,22 @@ like this:
   snapshot, so a notice on stderr says when a range ends after it.
 
 Run `patent-fetch list --help` for every flag.
+
+## The download ledger
+
+ODP allows 20 downloads per bulk file per API key per year, and doesn't report how many you've used.
+The optional ledger keeps that count and refuses a download once a file has 15 attempts in a year.
+It's off by default; turn it on with `--ledger-dir <path>` or `PATENT_FETCH_LEDGER_DIR`.
+
+```sh
+export PATENT_FETCH_LEDGER_DIR=~/patent-ledger
+patent-fetch ledger init      # once per machine: choose its host name
+patent-fetch ledger status    # counts, blocks, and each host's last record
+```
+
+[docs/ledger.md](docs/ledger.md) covers the commands, refusals and file states, the record format,
+`ledger status` output, and keeping a ledger in sync across machines.
+
+## Development
+
+See [docs/development.md](docs/development.md).

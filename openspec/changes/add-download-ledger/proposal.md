@@ -23,10 +23,12 @@ optional: a user who doesn't want one runs without it.
 - Timestamps are UTC, `YYYY-MM-DDTHH:mm:ss.sssZ`, validated on read. An append never writes a time
   earlier than the last one in the file.
 - Everything specific to USPTO's Open Data Portal (the cap, count window, reset time, what counts
-  as a quota hit, and the manual link) sits behind one policy module chosen by `--source`. Another
+  as a quota hit, the manual link, and the API key's variable) sits behind one policy module chosen
+  by `--source`. Another
   country's system could add a policy without changing storage or counting.
-- A file is refused once it has 15 counted attempts in the last 365 days. That covers both a
-  calendar-year and a rolling-year reading of "20 a year".
+- A file is refused once it has 15 counted attempts in the count window, which starts at the
+  earlier of 365 days ago and Jan 1 00:00 UTC. That covers both a calendar-year and a rolling-year
+  reading of "20 a year".
 - An attempt with no recorded outcome (a crash between "recorded" and "sent") counts. A file with an
   earlier unsuccessful or unresolved attempt is refused unless `--allow-repeat` is passed.
 - A lock file per host allows one runner at a time on this machine. A busy lock stops the run with
@@ -42,6 +44,8 @@ optional: a user who doesn't want one runs without it.
   documented reset (Sunday 00:00 UTC) or a manual `ledger unblock`. `ledger status` shows the block
   and when it lifts. A file that gets a 429 in two different weeks is flagged as probably at its
   yearly cap, with its manual link.
+- No record holds the API key. Before each write, the ledger reads `USPTO_API_KEY` (named by the
+  USPTO policy) and refuses a line that contains its value.
 - New commands: `ledger init`, `ledger status`, `ledger unlock`, and `ledger unblock`.
   `ledger status` also shows each host's last record, so a stale copy is visible. There's no import
   command: a file of valid records named `attempts.<name>.jsonl` placed in the directory is read
@@ -57,7 +61,7 @@ optional: a user who doesn't want one runs without it.
   syncs, a host can't see the other's attempts, so a file fetched on both can exceed the cap. The
   R2 follow-up is the fix.
 - Running git or talking to a sync service. The tool never does, and ships no wrapper script or
-  example repo. The README documents two ways to keep a ledger directory in sync, briefly.
+  example repo. docs/ledger.md documents two ways to keep a ledger directory in sync, briefly.
 - A `ledger link` command. `list` already prints every file's `webUrl`. If a lookup by file name
   is needed later, it goes on `list` (for example `list --file <name>`).
 - An `open <file>` command that launches a browser on the file's `webUrl`. Possible future work,
@@ -91,7 +95,8 @@ None.
 
 ## Impact
 
-- New `lib/` code for the ledger and the lock. `ledger` commands join the CLI dispatch table
+- New `lib/` code for the ledger, the lock, and `lib/ledger/run.mjs`, which wraps an attempt in
+  the lock and signal handling for the download command to use. `ledger` commands join the CLI dispatch table
   that `add-list-command` added in `bin/patent-fetch.mjs`, with shared `--ledger-dir`,
   `--source`, `--key-label`, and `--host` flags. Exit codes are the ones it defined.
 - Tests use the `node --test` setup from `add-list-command`.

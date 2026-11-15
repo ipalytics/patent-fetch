@@ -99,7 +99,7 @@ time isn't.
 ### Keeping a ledger directory in sync
 
 Syncing is the user's job. The tool never runs git or talks to a sync service, and it ships no
-wrapper script or example repo. The README documents two ways, in a few lines each, and says to
+wrapper script or example repo. docs/ledger.md documents two ways, in a few lines each, and says to
 use one machine at a time in either.
 
 - **A shared network file service (Dropbox, iCloud Drive, and the like):** point `--ledger-dir` at
@@ -127,13 +127,15 @@ can both be `MacBook-Pro`) and macOS changes its hostname with the network.
   already has a file, unless that's this machine's saved name, in which case it says the ledger is
   already initialized and exits 2. Listing the existing names is what catches two machines both
   suggesting `macbook-pro`.
-- **No terminal:** `--host` is required, and the same check applies. A usage error starting `--host:`
-  says so.
+- **No terminal:** `--host` is required, and the same check applies. A missing or taken name is a
+  usage error starting `--host:`.
 - **Where it's kept:** `patent-fetch/host` under `$XDG_STATE_HOME`, or `~/.local/state`. It's one
   name for the machine and user, not one per ledger. It must not live in the ledger directory,
   because that directory may be in git, and a clone would hand the same name to a second machine.
 - **Override:** `--host` or `PATENT_FETCH_HOST`, for containers and CI where there's no saved name.
-- **No name yet:** a ledger command stops and says to run `ledger init`.
+- **No name yet:** a ledger command stops and says to run `ledger init`. `ledger status` is the
+  exception: it only reads, so it runs without a name and flags every host whose last record is
+  under 10 minutes old.
 - **If the name is lost or changed:** a new name starts a new file. The union handles that, and the
   old file keeps counting.
 - **Residual risk:** two machines that both accept the same suggestion before either pushes. They'd
@@ -180,7 +182,8 @@ Each host file is append-only. Each line is a record, and merging copies is a un
    --> otherwise send, then outcome{sent:true, result}   (a 429 here: result quota-429, stop the run)
 ```
 
-The order puts the cap first, so a capped file always shows its manual link. `key-blocked` and
+The cap comes before `likely-capped` and `needs-allow-repeat`, so a capped file shows its manual
+link whenever the key isn't blocked. `key-blocked` and
 `needs-allow-repeat` stop the run at once. `quota-cap` and `likely-capped` belong to one file, so
 the run goes on with the rest of the batch and exits 2 at the end if any file was refused. A
 capped file shouldn't stop a 4,100-file batch. Whether to continue is the download command's call,
@@ -201,7 +204,7 @@ lease.
 ```
 {"v":1,"type":"reserve","id":"<runId>.<seq>","file":"PTGRXML/x.zip","path":"PTGRXML/2022/x.zip","at":"2026-11-15T09:30:12.310Z","runId":"...","host":"<host>","pid":123}
 {"v":1,"type":"outcome","id":"<runId>.<seq>","at":"<ISO>","sent":true,"result":"ok","detail":{...}}
-{"v":1,"type":"block","id":"<runId>.b<seq>","at":"<ISO>","source":"listing","detail":{...}}
+{"v":1,"type":"block","id":"<runId>.b<seq>","at":"<ISO>","call":"listing","detail":{...}}
 {"v":1,"type":"unblock","id":"<runId>.u<seq>","at":"<ISO>"}
 ```
 
@@ -214,11 +217,15 @@ lease.
   `http-error`, `html`, or `aborted`. For `sent: false`, one of `quota-cap`, `needs-allow-repeat`,
   `key-blocked`, or `likely-capped`.
 - **`block` and `unblock`:** key-level records, with no `file`. `block` is for a 429 on a call that
-  isn't a download, such as a listing call. A download's 429 is its `quota-429` outcome.
+  isn't a download, such as a listing call, and `call` names that call. A download's 429 is its
+  `quota-429` outcome.
 - **"Verified success":** a `sent: true` outcome with `result: "ok"`.
 - **`detail`:** non-secret facts only, such as status codes, timings, the redirect host, sha256,
-  and bytes. URLs are stored without their query string. A guard refuses to append any line that
-  contains the API key's value.
+  and bytes. URLs are stored without their query string.
+- **Key guard:** before each write, the ledger reads the key from the variable the source's policy
+  names (`USPTO_API_KEY` for ODP) and refuses a line that contains its value. A bug that copies a
+  request header or URL into `detail` then fails loudly instead of reaching a git remote. The
+  download command reads the same variable to make its requests.
 - **`v`:** lets a later format be read alongside this one.
 
 ### Sources and the policy module
@@ -235,7 +242,8 @@ whether there's a cap at all, the window, how a quota hit shows up, how a reset 
   source.
 - **One policy module per source:** `lib/ledger/policy/uspto.mjs` holds everything ODP-specific: the
   cap (15), the count window (next section), the reset time (Sunday 00:00 UTC), what counts as a
-  quota hit (HTTP 429), and the manual link. `policyFor(source)` returns it, or a usage error for an
+  quota hit (HTTP 429), the manual link, and the API key's variable (`USPTO_API_KEY`).
+  `policyFor(source)` returns it, or a usage error for an
   unknown source. The counting, storage, lock, and host code call the policy and never mention ODP.
   A second source later adds a second policy file, with no change to the core. The result names
   `quota-429` and the `block` record are ODP's today, and a new source decides then whether to reuse
@@ -281,9 +289,11 @@ page shows counters for the two weekly quotas only, none for bulk downloads.
   `quota-429` or `block` is later than the latest `unblock` and the clock hasn't reached the first
   Sunday 00:00 UTC after it. The cause can't be told apart, and every cause but the file's yearly
   cap is key-wide or worse.
-- **What the message says:** when the block lifts, that a download 429 may be the file's yearly
-  cap (which a weekly reset won't lift), and the file's manual link.
-- **Probably capped:** a file with `quota-429` outcomes in two different reset weeks is refused
+- **What the message says:** the refused file and when the block lifts. When the block came from a
+  download's 429, it also says that the 429 may be that file's yearly cap (which a weekly reset
+  won't lift) and prints that file's manual link. A block from a listing call has no file or link.
+- **Probably capped:** a file with `quota-429` outcomes inside the count window, in two different
+  reset weeks, is refused
   with `likely-capped` unless `--allow-repeat` is passed, and its manual link is printed. That
   keeps a capped file from costing a run every week.
 - **`--allow-repeat` and 429s:** a `quota-429` doesn't trigger `needs-allow-repeat`. ODP refused
@@ -315,6 +325,10 @@ page shows counters for the two weekly quotas only, none for bulk downloads.
   `sent: true`, `result: "aborted"` outcome, release the lock, and exit 2. A second signal exits at
   once with no outcome, which leaves the reservation unresolved. It still counts, and it needs
   `--allow-repeat`.
+- **Where it lives:** `lib/ledger/run.mjs`. `withRun` takes the lock and installs the handlers, and
+  `attempt({ file, path, send })` does reserve, then `send({ signal })`, then `recordOutcome`. The
+  sender deletes its own partial file when aborted. A second signal removes the handlers and
+  re-raises itself, so the default handling ends the process. The download command uses these.
 - **Readers:** `ledger status` doesn't take the lock. Appends are whole lines and only the last
   line of a file can be torn, so reading during a write is safe.
 
@@ -371,9 +385,10 @@ offers data products for download without an API key.
   into each command's `options`, plus `--no-ledger` where a command sends downloads. `--ledger-dir`
   is separate from any download data directory, so the ledger can live in its own repo. Boolean
   flags such as `--allow-repeat` and `--no-ledger` mean widening `Command.options`, which is
-  string-only today. The lock flags `--on-busy` and `--wait-max` apply to commands that append.
+  string-only today. The lock flags `--on-busy` and `--wait-max` apply to commands that append: in this change,
+  `ledger unblock`. `ledger init` creates an empty file and takes no lock.
 - **Exit codes:** 0 ok, 1 usage or unexpected error, 2 stopped for the user.
-- **`lib/ledger.mjs`:** exposes `open`, `reserve`, `count`, `recordOutcome`, `recordBlock`,
+- **`lib/ledger.mjs`:** exposes `openLedger`, `reserve`, `count`, `recordOutcome`, `recordBlock`,
   and `blockState`, with an injectable clock for tests. The download command in a later
   change calls `reserve`, then the check, then `recordOutcome`. On any 429 it records `quota-429`
   (or `recordBlock` for a call that isn't a download) and ends the run with exit 2.

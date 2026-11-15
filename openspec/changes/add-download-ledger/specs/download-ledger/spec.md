@@ -43,6 +43,11 @@ subcommand with no ledger directory SHALL exit 1 with an error that starts `--le
 - **WHEN** `patent-fetch ledger init --ledger-dir ./l --host studio` runs
 - **THEN** it creates `./l/uspto/default/attempts.studio.jsonl`
 
+#### Scenario: No directory
+
+- **WHEN** `patent-fetch ledger status` runs with no flag and no environment variable
+- **THEN** it exits 1 with an error starting `--ledger-dir:`
+
 ### Requirement: Sources and labels
 
 `--source` SHALL default to `uspto` and name the data source whose rules apply: the cap, count
@@ -65,18 +70,13 @@ separate ledgers. An unknown source SHALL be a usage error starting `--source:`.
 - **WHEN** `--source nowhere` is passed
 - **THEN** it exits 1 with an error starting `--source:`
 
-#### Scenario: No directory
-
-- **WHEN** `patent-fetch ledger status` runs with no flag and no environment variable
-- **THEN** it exits 1 with an error starting `--ledger-dir:`
-
 ### Requirement: Host name
 
 Each machine SHALL have a host name of lowercase letters, digits, and hyphens, up to 63 characters,
 chosen at `ledger init` and saved as `patent-fetch/host` under `$XDG_STATE_HOME`, or
 `~/.local/state` when that is unset, never in the ledger directory. `--host` or `PATENT_FETCH_HOST`
-SHALL override the saved name for a run. A ledger command with no saved name and no override SHALL
-stop, saying to run `ledger init`.
+SHALL override the saved name for a run. Except for `ledger init` and `ledger status`, a ledger
+command with no name SHALL stop, saying to run `ledger init`.
 
 #### Scenario: Name not in the ledger directory
 
@@ -90,15 +90,22 @@ stop, saying to run `ledger init`.
 
 #### Scenario: No name yet
 
-- **WHEN** `ledger status` runs with no saved name and no override
+- **WHEN** `ledger unblock` runs with no saved name and no override
 - **THEN** it exits 2, saying to run `ledger init`
+
+#### Scenario: Status without a name
+
+- **WHEN** `ledger status` runs with no saved name and no override
+- **THEN** it reports counts, flags every host whose last record is under 10 minutes old, and
+  exits 0
 
 ### Requirement: Choosing a host name at init
 
 On a terminal, `ledger init` SHALL list the host names already in the ledger directory and ask the
 user to confirm a suggestion (the saved name, else the sanitized lowercase hostname) or enter
 another. It SHALL refuse a name that already has a file there unless it is this machine's saved
-name. Without a terminal, `--host` SHALL be required, and the same check applies.
+name. Without a terminal, `--host` SHALL be required, and the same check applies. A missing or
+taken `--host` SHALL be a usage error starting `--host:`.
 
 #### Scenario: Confirm the suggestion
 
@@ -303,7 +310,7 @@ and no query string. It's for a person in a browser, and it's the same URL `list
 
 A new reservation SHALL be checked in this order, and the first check that fails decides the
 outcome: `key-blocked`, then `quota-cap`, then `likely-capped`, then `needs-allow-repeat`. So a file
-at the cap always gets `quota-cap` and its manual download link.
+at the cap gets `quota-cap` and its manual download link whenever the key isn't blocked.
 
 #### Scenario: Capped file that also has an unresolved attempt
 
@@ -384,8 +391,7 @@ the file's cap like any sent attempt.
 The key SHALL be blocked while its latest `quota-429` outcome or `block` record is later than its
 latest `unblock` record and the current time is before the first Sunday 00:00 UTC after that 429.
 While blocked, every new reservation SHALL get an outcome with `sent: false` and reason
-`key-blocked`, send nothing, and exit 2. The message SHALL give the time the block lifts, say that a
-download 429 may also mean the file's yearly cap, and print the file's manual download link.
+`key-blocked`, send nothing, and exit 2.
 
 #### Scenario: Blocked mid-week
 
@@ -408,9 +414,27 @@ download 429 may also mean the file's yearly cap, and print the file's manual do
 - **WHEN** host `a` recorded a 429 and host `b` has pulled `a`'s file
 - **THEN** host `b` is blocked too, until the same reset or an `unblock`
 
+### Requirement: Blocked message
+
+A `key-blocked` message SHALL name the refused file and give the time the block lifts. When the
+block came from a download's 429, it SHALL also say that the 429 may mean that file's yearly cap
+and print that file's manual download link.
+
+#### Scenario: Block from a download's 429
+
+- **WHEN** the block came from a `quota-429` for `PTGRXML/ipg240102.zip`
+- **THEN** the message names the refused file, says the 429 may mean the yearly cap of
+  `PTGRXML/ipg240102.zip`, and prints that file's manual link
+
+#### Scenario: Block from a listing call
+
+- **WHEN** the block came from a `block` record for a listing call
+- **THEN** the message names the refused file and when the block lifts, with no manual link
+
 ### Requirement: Probably capped after repeated 429s
 
-A file with `quota-429` outcomes in two different reset weeks SHALL be refused with an outcome of
+A file with `quota-429` outcomes inside the count window, in two different reset weeks, SHALL be
+refused with an outcome of
 `sent: false` and reason `likely-capped`, unless `--allow-repeat` is passed. The message SHALL
 include its manual download link.
 
@@ -457,18 +481,26 @@ code 2, naming the file and line, without changing any file.
 
 ### Requirement: No secrets in records
 
-Ledger records SHALL NOT contain the API key, or the query string of any signed URL.
+Ledger records SHALL NOT contain the API key, or the query string of any signed URL. Before each
+write, the ledger SHALL read the key from the environment variable the source's policy names,
+`USPTO_API_KEY` for `uspto`, and refuse to write a line that contains its value.
 
 #### Scenario: Key never written
 
 - **WHEN** any record is appended while the key is set in the environment
 - **THEN** the key's value doesn't appear in any ledger file
 
+#### Scenario: A line holding the key is refused
+
+- **WHEN** `USPTO_API_KEY` is set and a record's `detail` contains its value
+- **THEN** nothing is written, and the command fails naming the guard, not the key
+
 ### Requirement: One runner per host
 
 A command that appends to this host's file SHALL first create `ledger.<host>.lock` exclusively,
 holding the runner's pid, hostname, run id, and start time. It SHALL remove the lock on exit,
-including after an error or an interrupt. `ledger status` SHALL read without the lock.
+including after an error or an interrupt. In this change that command is `ledger unblock`.
+`ledger init` creates an empty file and takes no lock. `ledger status` SHALL read without the lock.
 
 #### Scenario: Lock released after an error
 

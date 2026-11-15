@@ -9,7 +9,7 @@ npm install
 
 `npm run check` runs lint, types, format, spec validation, and tests, and must pass before work is
 done.
-[AGENTS.md](AGENTS.md) has the full command list and the code rules, for humans and agents alike.
+[AGENTS.md](../AGENTS.md) has the full command list and the code rules, for humans and agents alike.
 
 ## Specs with OpenSpec
 
