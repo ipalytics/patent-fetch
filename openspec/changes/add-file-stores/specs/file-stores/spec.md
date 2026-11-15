@@ -33,7 +33,7 @@ requests and SHALL be fully usable with disk alone.
 
 Before any ODP request for a file, the tool SHALL look for a verified copy on disk, then in the
 cloud store if it's on. The order SHALL be fixed. ODP SHALL be asked only when no configured store
-holds a verified copy, and then only if the download ledger allows it.
+holds a verified copy, and then, when the download ledger is on, only if it allows it.
 
 #### Scenario: On disk
 
@@ -47,12 +47,12 @@ holds a verified copy, and then only if the download ledger allows it.
 
 #### Scenario: In no store
 
-- **WHEN** no configured store holds a verified copy and the ledger allows a download
+- **WHEN** no configured store holds a verified copy and the ledger is off or allows a download
 - **THEN** the file is downloaded from ODP
 
 #### Scenario: Ledger refuses
 
-- **WHEN** no configured store holds a verified copy and the ledger refuses the file
+- **WHEN** no configured store holds a verified copy, the ledger is on, and it refuses the file
 - **THEN** no ODP request is made and the run reports the file as refused
 
 ### Requirement: Fill missing stores

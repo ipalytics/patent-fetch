@@ -3,16 +3,17 @@
 ## Context
 
 See proposal.md for why. This builds on `add-list-command`: its CLI dispatch table, exit codes,
-`lib/urls.mjs`, and `node --test` setup. The only working ledger so far is the spike's `ledger.json`. It is
-one JSON document, rewritten atomically after each step, and it holds one attempt for each of 31
-files. ODP terms also allow only one API call at a time per key. So two runners can't share a key
+`lib/urls.mjs`, and `node --test` setup. ODP terms allow only one API call at a time per key. So two runners can't share a key
 safely, even if their counts are perfect.
 
 ## Goals / Non-Goals
 
 **Goals:**
 
-- No path can send a request without a durable record of it that any later count will see.
+- With the ledger on, no path can send a request without a durable record of it that any later
+  count will see.
+- Off means off: with the ledger off, nothing is read, written, or locked.
+- Safe to keep in a git repo shared by machines that take turns, with no merge conflicts.
 - One record model that works on disk now and on R2 later, with only the storage calls changing.
 - A ledger that can't lose history through a bad rewrite.
 
@@ -22,17 +23,148 @@ safely, even if their counts are perfect.
   token. The lock (later the lease) covers concurrency. The order of writes and reads covers the
   count.
 - Compaction or snapshots. The ledger stays small: about 4,100 files at a few lines each.
+- Safe overlapping runs on two machines. The files merge cleanly, but a host can't see the other's
+  unsynced attempts, so the cap can be exceeded in between. See "Taking turns across machines".
 
 ## Decisions
 
+### Optional, off by default
+
+The ledger is on only when a directory is given: `--ledger-dir <path>` or `PATENT_FETCH_LEDGER_DIR`,
+with the flag winning and `--no-ledger` turning it off for one run. There's no default directory,
+so a stray `./data` never becomes a ledger by accident. The `ledger` subcommands need a directory
+and exit 1 with `--ledger-dir: required` without one.
+
+With the ledger off, a download run reads and writes no ledger files, takes no lock, and applies no
+cap or block. It prints one stderr line, such as `patent-fetch: ledger off; per-file quota is not
+tracked`, so a user who forgot to enable it isn't silent about it. One protection doesn't depend on
+the ledger: any 429 stops the run, since that's the download command's rule and needs no history.
+
+The cost of off-by-default is that a spent download can't be undone, so a run with no ledger can
+send a 16th request for a file. We accept that, because the ledger is the user's choice. The notice
+and the 429 stop are the safety net, and `add-file-stores` still avoids requests for files already
+held.
+
+### One file per host
+
+Each machine appends only to its own `attempts.<host>.jsonl`, and reads take the union of every
+`attempts.*.jsonl` in the label's directory.
+
+```
+<ledger-dir>/<key-label>/
+  attempts.laptop.jsonl         only the machine named "laptop" appends here
+  attempts.studio.jsonl         only the machine named "studio" appends here
+  attempts.backup.jsonl         copied in by hand, read like any other, never appended to
+  ledger.<host>.lock            per host, not committed
+```
+
+- **Why:** one writer per file means git never conflicts, whichever order machines push and pull.
+  The alternative, one shared file with each side's lines merged by hand, needs a conflict fix each
+  time.
+- **Files from elsewhere:** any valid `attempts.<name>.jsonl` placed in the directory counts, so
+  there's no import command. Attempts recorded elsewhere come in by writing records in the format
+  below to such a file. No host appends to a file that isn't its own.
+- **Duplicates:** a record whose `(id, type)` is in two files counts once, so copying a file in
+  under another name can't double a count. A reserve and its outcome share an `id`, so the type is
+  part of the key.
+- **Order:** records sort by `(at, host name from the file name, line number)`. Within a file, `at`
+  never goes backward (see Timestamps), so line order is time order.
+- **Foreign files:** a host never edits another host's file. If one ends in a torn fragment, it's
+  ignored with a warning and not truncated. A bad line in the middle of any file stops the command.
+
+### Taking turns across machines
+
+Running on two machines at different times and syncing between is supported. Running at the same
+time isn't.
+
+- **What the union fixes:** after a pull, both machines hold every record, so both have the same
+  counts, blocks, and unblocks. A 429 recorded on one blocks the other after a sync.
+- **What it doesn't fix:** until then, a host can't see the other's attempts. If both fetch the same
+  file before syncing, the ledger can't see the overlap. Say each is at 12: the merged count is 24,
+  past ODP's 20. The cap of 15 only helps when the ledgers were synced before each send.
+- **Why this is a small risk:** a file is normally downloaded once. If machine A downloads it and
+  its copy reaches a store, machine B finds it there and never asks ODP (`add-file-stores`). The
+  ledger matters for retries. The margin of 5 under 20 covers the occasional overlap, and running
+  disjoint ranges on each machine avoids it.
+- **Staleness:** `ledger status` prints each host's last record time and age. It can't see
+  unpushed work, so it says how old the other hosts' data is, not whether it's synced.
+- **Overlap warning:** a run that would send downloads warns, and continues, when another host's
+  last record is under 10 minutes old, since another machine may be running. It's a hint, not a
+  lock. It only helps when the sync is fast, as with a network file service.
+- **Odd file names:** a file such as `attempts.studio (conflicted copy).jsonl` holds real attempts.
+  It's read with a warning, not skipped and not fatal.
+- **The fix for real concurrency** is the R2 backend below, where the count is read from shared
+  storage before each send.
+
+### Keeping a ledger directory in sync
+
+Syncing is the user's job. The tool never runs git or talks to a sync service, and it ships no
+wrapper script or example repo. The README documents two ways, in a few lines each, and says to
+use one machine at a time in either.
+
+- **A shared network file service (Dropbox, iCloud Drive, and the like):** point `--ledger-dir` at
+  a folder the service syncs. Per-host files mean no conflicted copies. Keep the folder available
+  offline, not online-only. For history, snapshot it with git from one machine only, with the git
+  directory outside the synced folder (`core.worktree` pointing at it), and never pull into it. A
+  `.git` inside a folder that two machines sync gets corrupted.
+- **A git checkout:** make `--ledger-dir` a checkout of a private repo. Pull before a run, and
+  commit and push after it, even after a stop, so the other machine sees a 429. Each machine writes
+  only its own file, so a pull never conflicts. The `.gitignore` holds `ledger.*.lock*`.
+- **Forgetting to push** is the weak spot of the git mode. A personal shell function that pulls,
+  runs `patent-fetch`, then commits and pushes in all cases is the fix, kept in the user's own
+  dotfiles or a gitignored `tmp-` file, not in this repo.
+
+### Host name
+
+A host name is lowercase letters, digits, and hyphens, up to 63 characters. The user chooses it
+once per machine at `ledger init`, so file names are readable and stable (`attempts.studio.jsonl`).
+It isn't derived from the machine's hostname at run time, because hostnames aren't unique (two Macs
+can both be `MacBook-Pro`) and macOS changes its hostname with the network.
+
+- **Choosing:** on a terminal, `init` lists the host names already in the ledger directory (from the
+  `attempts.*.jsonl` files there) and asks the user to confirm a suggestion or type another. The
+  suggestion is the saved name, else the sanitized lowercase hostname. It refuses a name that
+  already has a file, unless that's this machine's saved name, in which case it says the ledger is
+  already initialized and exits 2. Listing the existing names is what catches two machines both
+  suggesting `macbook-pro`.
+- **No terminal:** `--host` is required, and the same check applies. A usage error starting `--host:`
+  says so.
+- **Where it's kept:** `patent-fetch/host` under `$XDG_STATE_HOME`, or `~/.local/state`. It's one
+  name for the machine and user, not one per ledger. It must not live in the ledger directory,
+  because that directory may be in git, and a clone would hand the same name to a second machine.
+- **Override:** `--host` or `PATENT_FETCH_HOST`, for containers and CI where there's no saved name.
+- **No name yet:** a ledger command stops and says to run `ledger init`.
+- **If the name is lost or changed:** a new name starts a new file. The union handles that, and the
+  old file keeps counting.
+- **Residual risk:** two machines that both accept the same suggestion before either pushes. They'd
+  append to the same file, and git would report a conflict on it, which is visible. The fix is to
+  keep both sides' lines and rename one machine's file. Counts and blocks still read correctly from
+  the union, since a record's identity is its `(id, type)`, not its file name.
+- **Prompt:** built-in `node:readline/promises`, no dependency.
+
+### Timestamps
+
+Every `at` is UTC in the form `YYYY-MM-DDTHH:mm:ss.sssZ`, which is what `Date.prototype.toISOString`
+returns. That's chosen for portability:
+
+- It's always 24 characters with a literal `Z`, so a plain string sort is chronological, and no
+  time zone or locale is involved.
+- It's validated strictly on read (a regular expression and a real date check). An offset such as
+  `+01:00`, a missing `.sss`, or a missing `Z` is an invalid record, naming the file and line.
+- An append writes the later of the current time and the last `at` in the host's file, so a clock
+  stepped back never puts a file out of order.
+- Across hosts, clock skew can misorder records by seconds. That only affects the "earlier attempt"
+  check, and runs on different machines are far apart in time.
+- A file written elsewhere must use this form too, or it fails validation naming the line.
+
 ### Append-only records, not a rewritten document
 
-`attempts.jsonl` is append-only. Each line is a record, and merging two copies is a union by
-`(id, type)`, because a `reserve` and its `outcome` share an `id`. We considered three layouts:
+Each host file is append-only. Each line is a record, and merging copies is a union by
+`(id, type)`. We considered three layouts:
 
 | Layout                                                      | How                                                   | Why not                                                                                                         |
 | ----------------------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| One document, CAS on every write (the spike's shape, on R2) | Lease and attempts in one object                      | Every attempt rewrites ~1 MB. One bad write can drop history                                                    |
+| One document, CAS on every write (a single JSON file on R2) | Lease and attempts in one object                      | Every attempt rewrites ~1 MB. One bad write can drop history                                                    |
 | Lease object + ledger object, both CAS                      | Write the ledger, then confirm the lease is unchanged | Still rewrites the whole document. CAS on one object doesn't fence the other, so it needs extra ordering anyway |
 | **Lock or lease + append-only records** (chosen)            | One record per event, create-only                     | None for our size                                                                                               |
 
@@ -44,7 +176,7 @@ safely, even if their counts are perfect.
    --> count(file) over the count window, minus sent:false   (includes this reservation)
    --> count > 15 ? outcome{sent:false, quota-cap}, skip the file, exit 2 at the end
    --> two quota-429s for this file in different weeks, no --allow-repeat ? outcome{sent:false, likely-capped}, skip the file, exit 2 at the end
-   --> earlier-line attempt not ok and no --allow-repeat ? outcome{sent:false, needs-allow-repeat}, exit 2
+   --> earlier attempt not ok and no --allow-repeat ? outcome{sent:false, needs-allow-repeat}, exit 2
    --> otherwise send, then outcome{sent:true, result}   (a 429 here: result quota-429, stop the run)
 ```
 
@@ -54,8 +186,9 @@ the run goes on with the rest of the batch and exits 2 at the end if any file wa
 capped file shouldn't stop a 4,100-file batch. Whether to continue is the download command's call,
 and the ledger only reports the refusal.
 
-"Earlier" in the `needs-allow-repeat` check means an earlier line of the file, not an earlier
-timestamp, so the new reservation never refuses itself.
+"Earlier" in the `needs-allow-repeat` check means before the new reservation in the union order
+(`at`, host name, line), so the new reservation never refuses itself, and an unresolved attempt on
+another host counts as earlier when it's dated earlier.
 
 Counting after the reservation, not before, keeps the cap correct even with no lock. Take two
 runners reserving the same file. Each one's write finishes before its own count, so whichever
@@ -66,14 +199,14 @@ lease.
 ### Record format
 
 ```
-{"v":1,"type":"reserve","id":"<runId>.<seq>","file":"PTGRXML/x.zip","path":"PTGRXML/2022/x.zip","at":"<ISO>","runId":"...","host":"...","pid":123}
+{"v":1,"type":"reserve","id":"<runId>.<seq>","file":"PTGRXML/x.zip","path":"PTGRXML/2022/x.zip","at":"2026-11-15T09:30:12.310Z","runId":"...","host":"<host>","pid":123}
 {"v":1,"type":"outcome","id":"<runId>.<seq>","at":"<ISO>","sent":true,"result":"ok","detail":{...}}
 {"v":1,"type":"block","id":"<runId>.b<seq>","at":"<ISO>","source":"listing","detail":{...}}
 {"v":1,"type":"unblock","id":"<runId>.u<seq>","at":"<ISO>"}
 ```
 
 - **`file` and `path`:** counts are kept by `file` (`<product>/<fileName>`), which matches the
-  spike's ids and ODP's per-file quota. `path` keeps the listing's year folder, which the manual
+  ODP's per-file quota. `path` keeps the listing's year folder, which the manual
   link needs. For catalog products the year also comes from the file name, so `path` can be rebuilt.
 - **`runId`:** a compact UTC timestamp plus 4 random hex digits. It sorts by time and won't
   collide in practice.
@@ -85,7 +218,7 @@ lease.
 - **"Verified success":** a `sent: true` outcome with `result: "ok"`.
 - **`detail`:** non-secret facts only, such as status codes, timings, the redirect host, sha256,
   and bytes. URLs are stored without their query string. A guard refuses to append any line that
-  contains the API key's value, as the spike's logger does.
+  contains the API key's value.
 - **`v`:** lets a later format be read alongside this one.
 
 ### Year window: the earlier of 365 days ago and Jan 1
@@ -105,7 +238,7 @@ attempt, since ODP may count it too. It's a constant in this change, not a setti
 
 ### HTTP 429: stop, don't retry
 
-ODP's API Rate Limits page (captured 2026-11-12) lists three separate limits, and one status for
+ODP's API Rate Limits page lists three separate limits, and one status for
 all of them:
 
 | API                                       | Limit                                                                     | Reset            |
@@ -115,8 +248,7 @@ all of them:
 | Bulk Datasets downloads                   | 20 per file per year per key (XML "much higher"); 5 files per 10 s per IP | None documented  |
 
 All keys also have a burst of 1 and a rate of 4 to 15 requests a second. Any of these returns
-"HTTP 429 Too Many Requests", and ODP sends no `Retry-After` or rate-limit headers (the spike saw
-none). The FAQ's "wait seven days from the time you first started using the API key" conflicts
+"HTTP 429 Too Many Requests", and ODP sends no `Retry-After` or rate-limit headers. The FAQ's "wait seven days from the time you first started using the API key" conflicts
 with the rate-limits page, which is more specific, so we use the Sunday reset. The Manage API Key
 page shows counters for the two weekly quotas only, none for bulk downloads.
 
@@ -139,12 +271,15 @@ page shows counters for the two weekly quotas only, none for bulk downloads.
 
 ### Lock file
 
-- **Taking the lock:** `open(path, "wx")` creates `ledger.lock` exclusively. It holds
-  `{pid, host, runId, startedAt}`. It's removed in a `finally` block and on SIGINT and SIGTERM.
-- **Stale locks:** a lock is stale only when it names this host and `process.kill(pid, 0)` throws
-  `ESRCH`. A lock from another host is always busy, because a data dir on a shared or synced folder
-  is exactly the split-brain case.
-- **Taking over a stale lock:** rename it to `ledger.lock.stale.<runId>`, then create the new lock
+- **Scope:** the lock is per host, `ledger.<host>.lock`, because a host is the only writer of its
+  file. It stops two processes on one machine from appending at once. It says nothing about other
+  machines, and is meant to be gitignored.
+- **Taking the lock:** `open(path, "wx")` creates it exclusively. It holds
+  `{pid, hostname, runId, startedAt}`. It's removed in a `finally` block and on SIGINT and SIGTERM.
+- **Stale locks:** a lock is stale only when its `hostname` is this machine's and
+  `process.kill(pid, 0)` throws `ESRCH`. A lock naming another hostname is always busy: that means
+  the folder was copied or synced wholesale, which is the split-brain case.
+- **Taking over a stale lock:** rename it to `ledger.<host>.lock.stale.<runId>`, then create the new lock
   with `wx`. A rename is atomic, so one starter wins, and the loser gets `ENOENT`, re-reads the lock,
   and sees it busy. The taker then reads the moved file. If it isn't the holder judged stale (a
   live lock replaced the stale one between the read and the rename), it restores it with `link()`
@@ -158,15 +293,15 @@ page shows counters for the two weekly quotas only, none for bulk downloads.
   once with no outcome, which leaves the reservation unresolved. It still counts, and it needs
   `--allow-repeat`.
 - **Readers:** `ledger status` doesn't take the lock. Appends are whole lines and only the last
-  line can be torn, so reading during a write is safe.
+  line of a file can be torn, so reading during a write is safe.
 
 ### Torn lines
 
 Each record is appended as one `write` of the full line plus `\n`, then `fsync`, before any send.
 A crash can only leave a partial _last_ line, a fragment with no newline. That reservation never
 finished being written, so no send followed it, and it's safe to drop. Readers ignore the fragment
-with a warning. The first append by a command holding the lock truncates the file back to its last
-newline, with a warning giving the fragment's length, so the new record never lands on the fragment
+with a warning, in any host's file. The first append by a command holding the lock truncates its
+own host's file back to its last newline, with a warning giving the fragment's length, so the new record never lands on the fragment
 and turns it into a corrupt middle line. A fragment with no newline isn't a line, so this doesn't
 break "never rewrite a line". A bad line anywhere else means the file was damaged, so the command
 stops rather than guess at a count.
@@ -182,18 +317,17 @@ offers data products for download without an API key.
 - **Path:** the reservation's `path`, or else the `list` catalog's path for the file name, which
   covers `PTGRAPS`, `PTGRXML`, and `APPXML`. Only other products fall back to the product page,
   `https://data.uspto.gov/bulkdata/datasets/<product>`.
-- **Evidence:** one observation. The PTAPPCLM claims file downloaded in a logged-in browser from
-  `.../ui/datasets/products/files/PTAPPCLM/2014/patent_claims_fulltext.csv.zip`. The same URL
-  fetched without a browser session returned an AWS WAF challenge page. On 2026-11-14 a signed-out
-  browser got JSON `{"Location": "<signed URL>"}` from such a URL, so the gate is the WAF token,
-  not a login (inferred). So the link is for a person, and the tool never fetches it.
+- **Why it's for a person:** the website route answers with JSON holding a short-lived signed link
+  (`{"Location": "<signed URL>"}`), but only to a browser. A script gets the site's HTML app or a
+  challenge page, because the JSON needs an AWS WAF token. The gate is that token, not a login. So
+  the link is for a person, and the tool never fetches it.
 - **Where it shows:** in the `quota-cap` refusal message and in `ledger status` rows for capped
   files. These are the places a user asks "what now". There's no `ledger link`: `list` prints
   `webUrl` for any file.
 - **One place to change:** both URL templates are constants in `lib/urls.mjs`, so a change on
   USPTO's side is a one-line fix.
 - **The website has its own limit.** After 8 requests for one file it answers 429, "Please wait
-  604800 seconds" (seen 2026-11-14). Who that count is kept against (IP, token, or everyone) is
+  604800 seconds". Who that count is kept against (IP, token, or everyone) is
   unknown. The refusal message should say the link allows a few tries, not unlimited.
 - **Unknown:** whether a website download counts toward the API key's 20 a year. It doesn't use
   the key, so probably not, but that isn't documented. The ledger doesn't record website downloads,
@@ -201,31 +335,23 @@ offers data products for download without an API key.
 - **Not here:** bringing the downloaded file back in, by checking its size and hash against the
   listing. That's the adopt-existing-files feature.
 
-### Spike import
-
-Each spike attempt becomes a `reserve` record and an `outcome` record. The outcome has
-`sent: true`, and `result` comes from the attempt's `result` field, or `aborted` if it has none.
-Every spike attempt reached ODP or may have, so all of them count. The id is
-`spike.<first 16 hex digits of sha256(file + "\n" + at)>`, so re-importing adds nothing. `path`
-comes from the file's `complete.sourceUrl`, with the API prefix removed, when it's present.
-
 ### CLI shape
 
 - **Parsing:** one `ledger` entry in the `COMMANDS` table from `add-list-command`, parsed with
   `node:util` `parseArgs`. The table has neither nested commands nor positionals today, so an entry
-  gains optional `subcommands` (`init | status | import | unlock | unblock`) and a declared
-  positionals shape (`import <path>`, `status [<product>/<file>]`), which turns on
-  `allowPositionals`. An unknown subcommand is a usage error (exit 1).
+  gains optional `subcommands` (`init | status | unlock | unblock`) and a declared positionals
+  shape (`status [<product>/<file>]`), which turns on `allowPositionals`. An unknown subcommand is a usage error (exit 1).
 - **Stop errors:** a new `StopError` in `lib/errors.mjs`, for "stopped for the user". The CLI prints
   it as `patent-fetch: <message>` and exits 2, as it does for `UsageError` with exit 1. A missing
   ledger, a busy lock, a corrupt line, and a refusal are all stop errors.
-- **Shared flags:** `--data-dir` and `--key-label`, as shared option objects spread into each
-  command's `options`. Boolean flags such as `--allow-repeat` mean widening `Command.options`, which
-  is string-only today. The lock flags `--on-busy` and `--wait-max`
-  apply to commands that append.
+- **Shared flags:** `--ledger-dir`, `--key-label`, and `--host`, as shared option objects spread
+  into each command's `options`, plus `--no-ledger` where a command sends downloads. `--ledger-dir`
+  is separate from any download data directory, so the ledger can live in its own repo. Boolean
+  flags such as `--allow-repeat` and `--no-ledger` mean widening `Command.options`, which is
+  string-only today. The lock flags `--on-busy` and `--wait-max` apply to commands that append.
 - **Exit codes:** 0 ok, 1 usage or unexpected error, 2 stopped for the user.
 - **`lib/ledger.mjs`:** exposes `open`, `reserve`, `count`, `recordOutcome`, `recordBlock`,
-  `blockState`, and `import`, with an injectable clock for tests. The download command in a later
+  and `blockState`, with an injectable clock for tests. The download command in a later
   change calls `reserve`, then the check, then `recordOutcome`. On any 429 it records `quota-429`
   (or `recordBlock` for a call that isn't a download) and ends the run with exit 2.
 - **`lib/dates.mjs`:** gains `yearWindowStart`, `nextResetAfter` (the first Sunday 00:00 UTC after a
@@ -234,8 +360,7 @@ comes from the file's `complete.sourceUrl`, with the API prefix removed, when it
 
 ### Quota cost
 
-No upstream requests. Every ledger operation is local file I/O. This change spends no ODP quota,
-and the 31 spike downloads already spent are carried in through import.
+No upstream requests. Every ledger operation is local file I/O. This change spends no ODP quota.
 
 ### Follow-up: R2 backend (not in this change)
 
@@ -246,7 +371,7 @@ This is planned for after `add-file-stores`, which brings the S3 client and the 
   fields live in the key, so LIST alone gives the counts. The body holds the record.
 - **Before each send:** the count is a LIST of the file's prefix in R2. It is never taken from the
   disk mirror.
-- **Disk mirror:** a runner writes to R2 first, then appends to its local `attempts.jsonl`. A
+- **Disk mirror:** a runner writes to R2 first, then appends to its own `attempts.<host>.jsonl`. A
   `ledger pull` (also run at the start and end of a run) does a full LIST and union-merges new
   records. The mirror serves offline `status` and is the backup if R2 is lost. In R2 mode it never
   authorizes a send.
@@ -272,15 +397,18 @@ This is planned for after `add-file-stores`, which brings the S3 client and the 
 
 ## Risks / Trade-offs
 
-- [A disk-only ledger can't prevent a second machine from spending the same quota] → This change
-  is for one runner. The data dir is per machine, and a lock from another host is treated as busy.
-  The R2 follow-up is the fix, and it comes before any second runner.
+- [A disk-only ledger can't prevent a second machine from spending the same quota] → Machines may
+  take turns, with a sync between (see "Taking turns across machines"), but not run at the same
+  time. The R2 follow-up is the fix, and it comes before any concurrent runner.
+- [The ledger is off by default, so a forgetful user runs with no cap] → Accepted, because it's
+  optional by choice. A stderr line says so on every run, and a 429 still stops the run.
 - [Refused reservations add lines] → They're excluded from counts and cost a few bytes each.
 - [Local clock jumps forward a year] → Old attempts would age out early. Accepted on one machine.
   R2 mode measures time with the server's `Date`.
-- [The ledger file is deleted] → Commands that would download stop with exit 2. Restore from a
-  copy, or rebuild with `ledger import` from the spike `ledger.json` and any other copies. Taking
-  regular backups is up to the user until the R2 mirror exists.
+- [A host's ledger file is deleted] → With the ledger on, commands that would download stop with
+  exit 2. Restore the file from git or a copy, or run `ledger init` for a fresh file (a new host name
+  is safe, and the other files keep counting). Backups are up to the user until the R2 mirror
+  exists, and a git repo for the ledger directory covers it.
 - [USPTO changes the website's file route, or the link needs a different session] → The link is
   advice printed for a person, so a wrong one costs no quota. Both templates are in one module, and
   the product page still works as a fallback.
@@ -293,8 +421,11 @@ This is planned for after `add-file-stores`, which brings the S3 client and the 
 
 ## Migration Plan
 
-1. `patent-fetch ledger import <spike>/ledger.json` (with `--key-label` for that key) creates the
-   ledger with the 31 spike attempts.
-2. `ledger status` should then show 31 files, each with a count of 1.
+1. `patent-fetch ledger init --ledger-dir <dir> --key-label <label>` asks for this machine's host
+   name and creates its empty file.
+2. To bring in attempts recorded elsewhere, write them as records in the format above to a file
+   named `attempts.<name>.jsonl` in `<dir>/<label>/`. `ledger status` then counts them.
+3. On a second machine, pull the ledger repo and run `ledger init` there. It lists the existing host
+   names, asks for a different one, and adds that machine's own file.
 
-Rollback: delete the change's code. The ledger file is plain JSONL and stays readable.
+Rollback: delete the change's code. The ledger files are plain JSONL and stay readable.

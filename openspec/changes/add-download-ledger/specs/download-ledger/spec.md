@@ -2,55 +2,144 @@
 
 ## Purpose
 
-Keeps our own count of ODP download attempts per file and per API key label. ODP doesn't report
-usage, so this count is the only guard on the 20-downloads-a-year quota.
+Optionally keeps our own count of ODP download attempts per file and per API key label. ODP doesn't
+report usage, so when the ledger is on, this count is the only guard on the 20-downloads-a-year
+quota. The ledger is off unless asked for.
 
 ## ADDED Requirements
 
+### Requirement: The ledger is off unless enabled
+
+A command that sends download requests SHALL use the ledger only when a ledger directory is given
+with `--ledger-dir` or `PATENT_FETCH_LEDGER_DIR`. The flag wins over the variable, and
+`--no-ledger` turns the ledger off for one run. While off, such a command SHALL read and write no
+ledger files, take no lock, and apply no cap or block, and it SHALL print one line on stderr saying
+that per-file quota isn't tracked.
+
+#### Scenario: Default is off
+
+- **WHEN** a command that sends downloads runs with no `--ledger-dir` and no
+  `PATENT_FETCH_LEDGER_DIR`
+- **THEN** it creates and reads no ledger files, and prints one stderr line that quota isn't tracked
+
+#### Scenario: Enabled by environment
+
+- **WHEN** `PATENT_FETCH_LEDGER_DIR` is set and no flag is given
+- **THEN** the ledger is on, in that directory
+
+#### Scenario: Turned off for one run
+
+- **WHEN** `PATENT_FETCH_LEDGER_DIR` is set and the run passes `--no-ledger`
+- **THEN** the ledger is off for that run
+
 ### Requirement: Ledger location
 
-The ledger SHALL live at `<data-dir>/ledger/<key-label>/`, holding `attempts.jsonl` and, while a
-runner holds it, `ledger.lock`. `--data-dir` defaults to `./data` and `--key-label` to `default`.
-The label names the API key without being derived from it.
+When on, the ledger SHALL live in `<ledger-dir>/<key-label>/`, holding one
+`attempts.<host>.jsonl` for each host and, while a runner holds it, `ledger.<host>.lock`.
+`--key-label` defaults to `default` and names the API key without being derived from it. A `ledger`
+subcommand with no ledger directory SHALL exit 1 with an error that starts `--ledger-dir:`.
 
-#### Scenario: Default location
+#### Scenario: Location
 
-- **WHEN** `patent-fetch ledger init` runs with no flags
-- **THEN** it creates `./data/ledger/default/attempts.jsonl`
+- **WHEN** `patent-fetch ledger init --ledger-dir ./l --host studio` runs
+- **THEN** it creates `./l/default/attempts.studio.jsonl`
 
 #### Scenario: Separate labels are separate ledgers
 
 - **WHEN** attempts are recorded under `--key-label a`
 - **THEN** `ledger status --key-label b` doesn't count them
 
+#### Scenario: No directory
+
+- **WHEN** `patent-fetch ledger status` runs with no flag and no environment variable
+- **THEN** it exits 1 with an error starting `--ledger-dir:`
+
+### Requirement: Host name
+
+Each machine SHALL have a host name of lowercase letters, digits, and hyphens, up to 63 characters,
+chosen at `ledger init` and saved as `patent-fetch/host` under `$XDG_STATE_HOME`, or
+`~/.local/state` when that is unset, never in the ledger directory. `--host` or `PATENT_FETCH_HOST`
+SHALL override the saved name for a run. A ledger command with no saved name and no override SHALL
+stop, saying to run `ledger init`.
+
+#### Scenario: Name not in the ledger directory
+
+- **WHEN** `ledger init` saves a host name
+- **THEN** the saved file is outside the ledger directory
+
+#### Scenario: Override
+
+- **WHEN** `--host ci-1` is passed
+- **THEN** records go to `attempts.ci-1.jsonl`
+
+#### Scenario: No name yet
+
+- **WHEN** `ledger status` runs with no saved name and no override
+- **THEN** it exits 2, saying to run `ledger init`
+
+### Requirement: Choosing a host name at init
+
+On a terminal, `ledger init` SHALL list the host names already in the ledger directory and ask the
+user to confirm a suggestion (the saved name, else the sanitized lowercase hostname) or enter
+another. It SHALL refuse a name that already has a file there unless it is this machine's saved
+name. Without a terminal, `--host` SHALL be required, and the same check applies.
+
+#### Scenario: Confirm the suggestion
+
+- **WHEN** `ledger init` runs on a terminal with no other hosts, and the user accepts `studio`
+- **THEN** it saves `studio` and creates `attempts.studio.jsonl`
+
+#### Scenario: Second machine with the same hostname
+
+- **WHEN** the directory already holds `attempts.macbook-pro.jsonl` from another machine and
+  `ledger init` runs here, where the suggestion is also `macbook-pro`
+- **THEN** it lists `macbook-pro` as taken, refuses that name, and asks again
+
+#### Scenario: No terminal
+
+- **WHEN** `ledger init` runs with no terminal and no `--host`
+- **THEN** it exits 1 with an error starting `--host:`
+
 ### Requirement: A missing ledger is never zero
 
-A command that would send a download request SHALL stop with exit code 2 when the ledger file is
-missing. It SHALL NOT create the ledger itself or treat a missing ledger as zero attempts. Only
-`ledger init` and `ledger import` create a ledger.
+When the ledger is on, a command that would send a download request SHALL stop with exit code 2
+when this host's `attempts.<host>.jsonl` is missing, even if other hosts' files exist. It SHALL
+NOT create the file itself or treat a missing ledger as zero attempts. Only `ledger init` creates
+this host's file.
 
-#### Scenario: Download with no ledger
+#### Scenario: Download with no ledger file
 
-- **WHEN** a command that would send a download request runs and `attempts.jsonl` is missing
+- **WHEN** the ledger is on and this host's file is missing
 - **THEN** it sends nothing, names the missing path, and exits 2
+
+#### Scenario: New machine, existing ledger
+
+- **WHEN** the directory holds another host's file and `ledger init` runs here
+- **THEN** it creates this host's file and leaves the other file unchanged
 
 #### Scenario: Init refuses to overwrite
 
-- **WHEN** `ledger init` runs and `attempts.jsonl` already exists
+- **WHEN** `ledger init` runs and this host's file already exists
 - **THEN** it leaves the file unchanged and exits 2
 
 ### Requirement: Append-only attempt records
 
-`attempts.jsonl` SHALL hold one JSON record per line, each with a unique `id`. A `reserve` record
-starts an attempt for a file. An `outcome` record with the same `id` says whether a request was
-sent and how it ended. `block` and `unblock` records apply to the whole key, not a file. Existing
-lines SHALL NOT be rewritten or removed.
+Each `attempts.<host>.jsonl` SHALL hold one JSON record per line, each with an `id` that is
+unique for its type. A `reserve` record starts an attempt for a file. An `outcome` record with the
+same `id` says whether a request was sent and how it ended. `block` and `unblock` records apply to
+the whole key, not a file. A host SHALL append only to its own file, and existing lines SHALL NOT be
+rewritten or removed.
 
 #### Scenario: An attempt that is sent
 
 - **WHEN** an attempt is reserved and its request is sent and completes
-- **THEN** the ledger gains one `reserve` line and one `outcome` line with `sent: true`, and no
-  earlier line changes
+- **THEN** this host's file gains one `reserve` line and one `outcome` line with `sent: true`, and
+  no earlier line changes
+
+#### Scenario: Other hosts' files untouched
+
+- **WHEN** this host appends a record
+- **THEN** every other host's file is unchanged
 
 ### Requirement: Reservations name the file and its listing path
 
@@ -66,13 +155,56 @@ folder, with no host or query string.
 
 ### Requirement: Record before send
 
-A download request SHALL NOT be sent until its `reserve` record has been appended and flushed to
-disk, and the count that includes it allows the request.
+When the ledger is on, a download request SHALL NOT be sent until its `reserve` record has been
+appended and flushed to disk, and the count that includes it allows the request.
 
 #### Scenario: Crash after reserving
 
 - **WHEN** a runner reserves an attempt and exits before writing an outcome
 - **THEN** the `reserve` line is on disk with no matching `outcome`
+
+### Requirement: Timestamps
+
+Every record's `at` SHALL be UTC in the form `YYYY-MM-DDTHH:mm:ss.sssZ`, always 24 characters,
+with milliseconds and a literal `Z`, so a plain string sort is chronological. Any other form,
+including a numeric offset, SHALL make the record invalid. An append SHALL write the later of the
+current time and the last `at` in this host's file, so times never go backward within a file.
+
+#### Scenario: Valid timestamp
+
+- **WHEN** a record has `at` `2026-11-15T09:30:12.310Z`
+- **THEN** it is valid
+
+#### Scenario: Offset rejected
+
+- **WHEN** a record has `at` `2026-11-15T10:30:12.310+01:00`, or no milliseconds
+- **THEN** it is invalid, and the command exits 2 naming the file and line number
+
+#### Scenario: Clock stepped back
+
+- **WHEN** the clock is earlier than the last `at` in this host's file and a record is appended
+- **THEN** the new record's `at` equals that last `at`
+
+### Requirement: Reads take the union of all hosts
+
+Counting, blocking, and status SHALL read every `attempts.*.jsonl` in the label's directory and
+take the union. A record whose `(id, type)` appears in more than one file SHALL count once. Records
+SHALL be ordered by `at`, then host name (from the file name), then line number.
+
+#### Scenario: Two hosts
+
+- **WHEN** host `a` has 2 attempts for a file and host `b` has 3
+- **THEN** the file's count is 5
+
+#### Scenario: Duplicate copies count once
+
+- **WHEN** the same `reserve` and `outcome` lines appear in two files
+- **THEN** they count once
+
+#### Scenario: Same time, different hosts
+
+- **WHEN** two records have the same `at`
+- **THEN** the one from the host name that sorts first is earlier
 
 ### Requirement: Counted attempts
 
@@ -179,9 +311,9 @@ message SHALL name the file.
 
 When a file has an earlier counted attempt whose outcome isn't a verified success or `quota-429`, or
 that has no outcome, a new attempt SHALL be refused unless `--allow-repeat` is passed. "Earlier"
-means on an earlier line of `attempts.jsonl`, so a new reservation never counts against itself. A
-refusal records `sent: false` with reason `needs-allow-repeat` and stops the run with exit code 2.
-`--allow-repeat` never lifts the cap.
+means before the new reservation in the union order, so a new reservation never counts against
+itself. A refusal records `sent: false` with reason `needs-allow-repeat` and stops the run with exit
+code 2. `--allow-repeat` never lifts the cap.
 
 #### Scenario: First attempt for a file
 
@@ -192,6 +324,11 @@ refusal records `sent: false` with reason `needs-allow-repeat` and stops the run
 
 - **WHEN** a file has an unresolved reservation and a run without `--allow-repeat` reaches it
 - **THEN** no request is sent and the run exits 2, naming the file
+
+#### Scenario: Unresolved attempt from another host
+
+- **WHEN** another host's file holds an unresolved reservation for the file, dated earlier
+- **THEN** a run without `--allow-repeat` is refused with `needs-allow-repeat`
 
 #### Scenario: A 429 doesn't need --allow-repeat
 
@@ -205,21 +342,26 @@ refusal records `sent: false` with reason `needs-allow-repeat` and stops the run
 
 ### Requirement: An HTTP 429 stops the run and blocks the key
 
-A download that gets HTTP 429 SHALL be recorded as an outcome with `sent: true` and result
-`quota-429`. A 429 on any other ODP call SHALL be recorded as a `block` record. Either SHALL stop
-the run with exit code 2, with no retry. The 429 SHALL count toward the file's cap like any sent
-attempt.
+Any HTTP 429 from ODP SHALL stop the run with exit code 2 and no retry, whether or not the ledger
+is on. When the ledger is on, a download's 429 SHALL be recorded as an outcome with `sent: true`
+and result `quota-429`, and a 429 on any other call as a `block` record. The 429 SHALL count toward
+the file's cap like any sent attempt.
 
 #### Scenario: 429 on a download
 
-- **WHEN** a download request gets HTTP 429
+- **WHEN** the ledger is on and a download request gets HTTP 429
 - **THEN** its outcome is `sent: true` with result `quota-429`, no other request is sent, and the
   run exits 2
 
 #### Scenario: 429 on a listing call
 
-- **WHEN** a listing call gets HTTP 429 during a run
+- **WHEN** the ledger is on and a listing call gets HTTP 429 during a run
 - **THEN** a `block` record is appended, no other request is sent, and the run exits 2
+
+#### Scenario: 429 with the ledger off
+
+- **WHEN** the ledger is off and a download request gets HTTP 429
+- **THEN** no other request is sent, nothing is recorded, and the run exits 2
 
 ### Requirement: Blocked until the weekly reset
 
@@ -245,6 +387,11 @@ download 429 may also mean the file's yearly cap, and print the file's manual do
 - **WHEN** an `unblock` record is later than the latest 429
 - **THEN** reservations aren't refused for `key-blocked`
 
+#### Scenario: Block seen from another host
+
+- **WHEN** host `a` recorded a 429 and host `b` has pulled `a`'s file
+- **THEN** host `b` is blocked too, until the same reset or an `unblock`
+
 ### Requirement: Probably capped after repeated 429s
 
 A file with `quota-429` outcomes in two different reset weeks SHALL be refused with an outcome of
@@ -260,8 +407,8 @@ include its manual download link.
 
 ### Requirement: Unblock command
 
-`patent-fetch ledger unblock` SHALL take the lock, append an `unblock` record, and exit 0. It SHALL
-exit 0 with a note, appending nothing, when the key isn't blocked.
+`patent-fetch ledger unblock` SHALL take the lock, append an `unblock` record to this host's file,
+and exit 0. It SHALL exit 0 with a note, appending nothing, when the key isn't blocked.
 
 #### Scenario: Unblock a blocked key
 
@@ -271,26 +418,26 @@ exit 0 with a note, appending nothing, when the key isn't blocked.
 ### Requirement: Torn and malformed lines
 
 A final fragment without a trailing newline is not a line: it's a write that didn't finish, so
-nothing was sent for it. Reading SHALL ignore it, with a warning. The first append of a command
-that holds the lock SHALL first truncate the file back to its last newline, with a warning giving
-the fragment's length, so the new record never lands on the fragment. Any other line that isn't a
-valid record SHALL stop the command with exit code 2, without changing the ledger.
+nothing was sent for it. Reading SHALL ignore it in any host's file, with a warning. The first
+append to this host's file SHALL first truncate it back to its last newline, with a warning giving
+the fragment's length. Any other line that isn't a valid record SHALL stop the command with exit
+code 2, naming the file and line, without changing any file.
 
 #### Scenario: Torn final line, read
 
-- **WHEN** the last line of `attempts.jsonl` has no trailing newline and the command only reads
+- **WHEN** the last line of a host's file has no trailing newline and the command only reads
 - **THEN** the command warns, ignores that fragment, and continues, leaving the file unchanged
 
 #### Scenario: Append after a torn line
 
-- **WHEN** the last line has no trailing newline and a command with the lock appends a record
+- **WHEN** this host's file ends without a newline and a command with the lock appends a record
 - **THEN** the fragment is removed, the file ends in a newline, the new record is its own complete
   line, and a later read finds no corrupt line
 
 #### Scenario: Corrupt line in the middle
 
 - **WHEN** a line other than the last isn't valid JSON or isn't a valid record
-- **THEN** the command exits 2 and names the line number
+- **THEN** the command exits 2 and names the file and line number
 
 ### Requirement: No secrets in records
 
@@ -299,18 +446,18 @@ Ledger records SHALL NOT contain the API key, or the query string of any signed 
 #### Scenario: Key never written
 
 - **WHEN** any record is appended while the key is set in the environment
-- **THEN** the key's value doesn't appear in `attempts.jsonl`
+- **THEN** the key's value doesn't appear in any ledger file
 
-### Requirement: One runner per ledger
+### Requirement: One runner per host
 
-A command that appends to the ledger SHALL first create `ledger.lock` exclusively, holding the
-runner's pid, host, run id, and start time. It SHALL remove the lock on exit, including after an
-error or an interrupt. `ledger status` SHALL read without the lock.
+A command that appends to this host's file SHALL first create `ledger.<host>.lock` exclusively,
+holding the runner's pid, hostname, run id, and start time. It SHALL remove the lock on exit,
+including after an error or an interrupt. `ledger status` SHALL read without the lock.
 
 #### Scenario: Lock released after an error
 
 - **WHEN** a command holding the lock fails
-- **THEN** `ledger.lock` no longer exists after it exits
+- **THEN** the lock file no longer exists after it exits
 
 #### Scenario: Status while locked
 
@@ -325,7 +472,7 @@ When the lock is held, `--on-busy stop`, the default, SHALL exit with code 2 and
 #### Scenario: Busy, default
 
 - **WHEN** a ledger-writing command starts while another live runner holds the lock
-- **THEN** it exits 2, naming the holder's host, pid, and start time
+- **THEN** it exits 2, naming the holder's hostname, pid, and start time
 
 #### Scenario: Busy, waiting
 
@@ -334,36 +481,19 @@ When the lock is held, `--on-busy stop`, the default, SHALL exit with code 2 and
 
 ### Requirement: Stale locks
 
-A lock whose host is this machine and whose pid is no longer running SHALL be taken over, with a
-warning naming the old holder. A lock from another host SHALL be treated as busy.
-`patent-fetch ledger unlock` SHALL remove a lock by hand.
+A lock whose hostname is this machine's and whose pid is no longer running SHALL be taken over,
+with a warning naming the old holder. A lock naming another hostname SHALL be treated as busy.
+`patent-fetch ledger unlock` SHALL remove this host's lock by hand.
 
 #### Scenario: Holder died
 
-- **WHEN** the lock names this host and a pid that isn't running
+- **WHEN** the lock names this machine's hostname and a pid that isn't running
 - **THEN** the new runner replaces the lock, warns, and continues
 
-#### Scenario: Lock from another host
+#### Scenario: Lock from another machine
 
-- **WHEN** the lock names another host
+- **WHEN** the lock names another hostname
 - **THEN** it's treated as busy, whatever its pid
-
-### Requirement: Interrupted downloads
-
-On SIGINT or SIGTERM during a download, the runner SHALL abort the request, delete the partial
-file, append an outcome with `sent: true` and result `aborted`, release the lock, and exit with code 2. A second signal SHALL exit at once without waiting. An attempt left with no outcome counts and
-needs `--allow-repeat`, like any other unresolved attempt.
-
-#### Scenario: Interrupt mid-download
-
-- **WHEN** SIGINT arrives while a download is in flight
-- **THEN** the ledger gains an `aborted` outcome for that reservation, the lock is gone, and the
-  process exits 2
-
-#### Scenario: Second signal
-
-- **WHEN** a second signal arrives before the outcome is written
-- **THEN** the process exits at once, the reservation has no outcome, and it counts as unresolved
 
 ### Requirement: Atomic stale-lock takeover
 
@@ -377,13 +507,31 @@ and report busy.
 - **WHEN** two runners both see a stale lock and try to take it over
 - **THEN** exactly one holds the lock afterward, and the other exits 2 (or waits) naming that holder
 
+### Requirement: Interrupted downloads
+
+When the ledger is on and SIGINT or SIGTERM arrives during a download, the runner SHALL abort the
+request, delete the partial file, append an outcome with `sent: true` and result `aborted`, release
+the lock, and exit with code 2. A second signal SHALL exit at once. An attempt left with no outcome
+counts and needs `--allow-repeat`, like any other unresolved attempt.
+
+#### Scenario: Interrupt mid-download
+
+- **WHEN** SIGINT arrives while a download is in flight
+- **THEN** the ledger gains an `aborted` outcome for that reservation, the lock is gone, and the
+  process exits 2
+
+#### Scenario: Second signal
+
+- **WHEN** a second signal arrives before the outcome is written
+- **THEN** the process exits at once, the reservation has no outcome, and it counts as unresolved
+
 ### Requirement: Ledger status
 
 `patent-fetch ledger status` SHALL print, for each file with records, its count, the date of its
 last attempt, whether it has an unresolved reservation, and, for a file at the cap or probably
-capped, its manual download link. When the key is blocked, it SHALL first print the time of the
-429 and when the block lifts. `ledger status <product>/<file>` SHALL print that file's records. `--json` SHALL
-print the same data as JSON.
+capped, its manual download link. When the key is blocked, it SHALL first print the time of the 429
+and when the block lifts. `ledger status <product>/<file>` SHALL print that file's records.
+`--json` SHALL print the same data as JSON.
 
 #### Scenario: Status of one file
 
@@ -400,38 +548,53 @@ print the same data as JSON.
 - **WHEN** `ledger status` runs and a file has 15 counted attempts
 - **THEN** that file's row includes its manual download link
 
-### Requirement: Import by union
+### Requirement: Status shows each host's last record
 
-`patent-fetch ledger import <path>` SHALL add every record from another `attempts.jsonl` whose
-`(id, type)` pair isn't already in the ledger, and SHALL NOT change or drop existing records. The
-type is part of the key because a `reserve` and its `outcome` share an `id`. Importing the same
-source twice SHALL add nothing the second time. A file's count SHALL never go down because of an
-import.
+`ledger status` SHALL print, for each host with a file, the time of that host's last record and its
+age in days, so a stale copy of another host's data is visible. It can't see work that hasn't been
+synced, so it SHALL say "last record", not "synced".
 
-#### Scenario: Outcomes are imported
+#### Scenario: Last record per host
 
-- **WHEN** a ledger holding only a `reserve` with id `x.1` imports a source holding the `reserve`
-  and the `outcome` for `x.1`
-- **THEN** exactly the `outcome` is added
+- **WHEN** host `studio`'s last record is 9 days old
+- **THEN** `ledger status` prints that host with its last record time and an age of 9 days
 
-#### Scenario: Re-import is a no-op
+### Requirement: Odd file names are read with a warning
 
-- **WHEN** the same `attempts.jsonl` is imported twice
-- **THEN** the second import adds 0 records
+A file in the label's directory that matches `attempts.*.jsonl` SHALL be read even when the part
+between the dots isn't a valid host name, such as a sync service's "conflicted copy". Reading SHALL
+warn, naming the file. It SHALL NOT skip the file or stop, because the file holds real attempts.
 
-#### Scenario: Import into a missing ledger
+#### Scenario: Conflicted copy
 
-- **WHEN** `ledger import` runs and no ledger exists yet
-- **THEN** it creates the ledger with the imported records
+- **WHEN** the directory holds `attempts.studio (conflicted copy 2026-11-15).jsonl` with valid
+  records
+- **THEN** its attempts count, and a warning names the file
 
-### Requirement: Import from the spike ledger
+### Requirement: Warn when another host is recently active
 
-`ledger import` SHALL accept the spike's `ledger.json` (`{ files: { "<product>/<file>": { attempts:
-[...] } } }`). Each attempt SHALL become a `reserve` record and an `outcome` record with
-`sent: true`, with ids derived only from the file and the attempt's time, so re-importing it adds
-nothing. `path` SHALL come from the file's recorded source URL when the spike has one.
+A command that would send downloads SHALL print a warning, and continue, when another host's last
+record is less than 10 minutes old. `ledger status` SHALL flag such a host the same way.
 
-#### Scenario: Spike ledger counts
+#### Scenario: Another host wrote a minute ago
 
-- **WHEN** a spike `ledger.json` with one attempt for each of 31 files is imported
-- **THEN** each of those 31 files has a count of 1
+- **WHEN** another host's last record is 1 minute old and a download run starts
+- **THEN** a warning names that host and its last record time, and the run continues
+
+#### Scenario: Another host is quiet
+
+- **WHEN** every other host's last record is over 10 minutes old
+- **THEN** no warning is printed
+
+### Requirement: Attempts from elsewhere
+
+Any `attempts.<name>.jsonl` in the label's directory SHALL be read like a host's file, whoever
+wrote it, as long as its lines are valid records. There is no import command: attempts recorded
+elsewhere are brought in by writing records in this format to such a file. No host appends to a
+file that isn't its own.
+
+#### Scenario: A hand-placed file counts
+
+- **WHEN** `attempts.backup.jsonl` holds a valid `reserve` and `outcome` for a file and is copied
+  into the directory
+- **THEN** that file's count includes it, and no host appends to it

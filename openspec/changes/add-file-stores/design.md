@@ -2,9 +2,9 @@
 
 ## Context
 
-See proposal.md for why. The tool downloads ODP bulk zips, serially, with a ledger that logs every
-download attempt before it's sent and refuses a file at 15 of its 20 downloads a year. Files land
-on local disk. No cloud store exists yet.
+See proposal.md for why. The tool downloads ODP bulk zips, serially. When the optional download
+ledger is on (it's off by default), it logs every download attempt before it's sent and refuses a
+file at 15 of its 20 downloads a year. Files land on local disk. No cloud store exists yet.
 
 ## Goals / Non-Goals
 
@@ -85,8 +85,9 @@ appear in config, logs, or error output.
 
 ## Risks / Trade-offs
 
-- [Two machines run downloads with separate ledgers and together spend quota twice] → Open
-  Question 1. Live USPTO downloads wait for it.
+- [Two machines run downloads with separate ledgers and together spend quota twice] → Machines
+  may take turns with a synced ledger, but overlapping runs need the R2 ledger follow-up. Reading
+  a file from the stores first avoids most repeats.
 - [An upload fails after a verified download] → The file stays on disk and the run reports it.
   The next run uploads it, with no ODP request.
 - [A cloud object's metadata disagrees with the listing] → Treat it like a size or date change on a
@@ -97,11 +98,12 @@ appear in config, logs, or error output.
 These must be settled before tasks are written. `specs/file-stores/spec.md` covers only the
 decisions above and is marked as needing more exploration.
 
-1. **Ledger location.** Settled by `add-download-ledger`: a local append-only file with a lock, for
-   one runner. An R2 backend (create-only records, plus a lease) follows this change as its own
-   change, and comes before any second runner. It must check R2's conditional PUT and LIST
-   consistency first. This still blocks live USPTO downloads until the ledger is built, not the
-   store work.
+1. **Ledger location.** Settled by `add-download-ledger`: an optional, off-by-default ledger of
+   append-only files, one per host, in a directory the user picks (which can be a git repo shared by
+   machines that take turns). An R2 backend (create-only records, plus a lease) follows this change
+   as its own change, and comes before any concurrent runner. It must check R2's conditional PUT and
+   LIST consistency first. The ledger is built before live USPTO downloads, though a user may run
+   without it. None of this blocks the store work.
 
 2. **Cloud key layout.** Design keys for how R2 will be read, not just to mirror the source names.
    That covers:
