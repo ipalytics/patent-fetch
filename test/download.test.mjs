@@ -1,0 +1,781 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { access, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { join, relative } from "node:path";
+import { describe, test } from "node:test";
+
+import { download, summarize } from "../lib/actions/download.mjs";
+import { writeRecord } from "../lib/store/record.mjs";
+import {
+  fakeOdp,
+  fakeTime,
+  jsonl,
+  listingFile,
+  listingPage,
+  outcomeRec,
+  put,
+  reserveRec,
+  tempDir,
+} from "./helpers.mjs";
+import { zipBytes } from "./zips.mjs";
+
+const KEY = "test-key-0123456789";
+const NOW = "2026-11-15T12:00:00.000Z";
+const MODIFIED = "2024-01-02 00:15:04";
+const LISTING = "/api/v1/datasets/products/PTGRXML";
+const FILES = "/api/v1/datasets/products/files/";
+const ZIP = await zipBytes({ entries: [{ name: "a.xml", data: "<xml>".repeat(400), method: 8 }] });
+const ZIP_SHA = createHash("sha256").update(ZIP).digest("hex");
+const PLENTY = async () => ({ bavail: 2 ** 40, bsize: 1 });
+
+const G0102 = "PTGRXML/2024/ipg240102.zip";
+const G0109 = "PTGRXML/2024/ipg240109.zip";
+/** One week: ipg240102.zip */
+const WEEK = { from: "2024-01-02", to: "2024-01-02" };
+/** Two weeks: ipg240102.zip, ipg240109.zip */
+const TWO_WEEKS = { from: "2024-01-02", to: "2024-01-09" };
+
+/** @param {string} path */
+const exists = (path) =>
+  access(path).then(
+    () => true,
+    () => false,
+  );
+
+/** @param {string} path a listing path */
+const storeFile = (path) => `uspto/${path.toLowerCase()}`;
+
+/**
+ * Put a file in the store, with a record unless `record` is false.
+ *
+ * @param {{ storeDir: string, path: string, bytes?: Buffer, record?: boolean, lastmodified?: string }} opts
+ */
+const hold = async ({ storeDir, path, bytes = ZIP, record = true, lastmodified = MODIFIED }) => {
+  const file = join(storeDir, storeFile(path));
+  await put({ path: file, text: "" });
+  await writeFile(file, bytes);
+  if (record) {
+    await writeRecord({
+      path: `${file}.json`,
+      record: {
+        v: 1,
+        path,
+        filesize: bytes.length,
+        sha256: ZIP_SHA,
+        lastmodified,
+        verifiedat: "2026-01-01T00:00:00.000Z",
+        arrived: "manual",
+      },
+    });
+  }
+};
+
+/**
+ * A fake ODP that lists `listed` and serves each one through a signed redirect.
+ *
+ * @param {{
+ *   listed?: { path: string, lastModified?: string }[],
+ *   listing?: import("./helpers.mjs").FakeResponse,
+ *   api?: import("./helpers.mjs").FakeResponse,
+ *   signed?: import("./helpers.mjs").FakeResponse,
+ * }} opts
+ */
+const odpFor = ({ listed = [], listing, api, signed = { body: ZIP } }) =>
+  fakeOdp(({ apiBase, signedBase }) => ({
+    api: {
+      [LISTING]: listing ?? {
+        json: listingPage({
+          product: "PTGRXML",
+          files: listed.map(({ path, lastModified }) =>
+            listingFile({ apiBase, path, fileSize: ZIP.length, lastModified }),
+          ),
+        }),
+      },
+      ...Object.fromEntries(
+        listed.map(({ path }) => [
+          `${FILES}${path}`,
+          api ?? {
+            status: 302,
+            headers: { location: `${signedBase}/s/${path}?Expires=1&Signature=x` },
+          },
+        ]),
+      ),
+    },
+    signed: Object.fromEntries(listed.map(({ path }) => [`/s/${path}`, signed])),
+  }));
+
+/**
+ * Run `download` against a fake ODP and collect what it reports.
+ *
+ * @param {{
+ *   t: import("node:test").TestContext,
+ *   odp: Awaited<ReturnType<typeof fakeOdp>>,
+ *   storeDir: string,
+ *   range?: { from: string, to: string },
+ *   env?: Record<string, string>,
+ *   check?: boolean,
+ *   ledgerDir?: string,
+ *   allowRepeat?: boolean,
+ *   statfs?: () => Promise<{ bavail: number, bsize: number }>,
+ * }} opts
+ */
+const run = async ({
+  t,
+  odp,
+  storeDir,
+  range = WEEK,
+  env = { USPTO_API_KEY: KEY },
+  check,
+  ledgerDir,
+  allowRepeat,
+  statfs = PLENTY,
+}) => {
+  t.after(odp.close);
+  /** @type {import("../lib/actions/download.mjs").FileResult[]} */
+  const results = [];
+  /** @type {string[]} */
+  const warnings = [];
+  const time = fakeTime();
+  const outcome = await download({
+    ...range,
+    today: "2026-11-15",
+    storeDir,
+    check,
+    ledgerDir,
+    host: ledgerDir ? "a" : undefined,
+    allowRepeat,
+    env,
+    onResult: (r) => results.push(r),
+    warn: (m) => warnings.push(m),
+    apiBase: odp.apiBase,
+    sleep: time.sleep,
+    clock: time.now,
+    now: () => NOW,
+    statfs,
+  }).catch((/** @type {Error} */ err) => ({ err }));
+
+  return {
+    outcome,
+    results,
+    states: results.map((r) =>
+      r.reason ? `${r.file} ${r.state} ${r.reason}` : `${r.file} ${r.state}`,
+    ),
+    warnings,
+    sleeps: time.sleeps,
+    requests: odp.requests.map((r) => `${r.server} ${r.url.split("?")[0]}`),
+  };
+};
+
+/**
+ * @param {string} storeDir
+ * @param {string} path a listing path
+ */
+const recordOf = async (storeDir, path) =>
+  JSON.parse(await readFile(join(storeDir, `${storeFile(path)}.json`), "utf8"));
+
+describe("download, ledger off", () => {
+  test("every file held with a record: no requests at all", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102 });
+    await hold({ storeDir, path: G0109 });
+
+    const r = await run({ t, odp: await odpFor({}), storeDir, range: TWO_WEEKS });
+
+    assert.deepEqual(r.outcome, { complete: true });
+    assert.deepEqual(r.results, [
+      {
+        date: "2024-01-02",
+        product: "PTGRXML",
+        file: "ipg240102.zip",
+        path: "uspto/ptgrxml/2024/ipg240102.zip",
+        state: "held",
+      },
+      {
+        date: "2024-01-09",
+        product: "PTGRXML",
+        file: "ipg240109.zip",
+        path: "uspto/ptgrxml/2024/ipg240109.zip",
+        state: "held",
+      },
+    ]);
+    assert.deepEqual(r.requests, []);
+    assert.deepEqual(r.warnings, ["ledger off; per-file download quota is not tracked"]);
+  });
+
+  test("a missing file is downloaded, checked, moved, and recorded", async (t) => {
+    const storeDir = await tempDir();
+
+    const r = await run({ t, odp: await odpFor({ listed: [{ path: G0102 }] }), storeDir });
+
+    assert.deepEqual(r.outcome, { complete: true });
+    assert.deepEqual(r.results, [
+      {
+        date: "2024-01-02",
+        product: "PTGRXML",
+        file: "ipg240102.zip",
+        path: "uspto/ptgrxml/2024/ipg240102.zip",
+        state: "downloaded",
+      },
+    ]);
+    assert.deepEqual(r.requests, [
+      `api ${LISTING}`,
+      `api ${LISTING}`,
+      `api ${FILES}${G0102}`,
+      `signed /s/${G0102}`,
+    ]);
+    assert.deepEqual(await readFile(join(storeDir, storeFile(G0102))), ZIP);
+    assert.deepEqual(await recordOf(storeDir, G0102), {
+      v: 1,
+      path: "PTGRXML/2024/ipg240102.zip",
+      filesize: ZIP.length,
+      sha256: ZIP_SHA,
+      lastmodified: MODIFIED,
+      verifiedat: NOW,
+      arrived: "api",
+    });
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+  });
+
+  test("two downloads start at least 5 s apart", async (t) => {
+    const storeDir = await tempDir();
+    const odp = await odpFor({ listed: [{ path: G0102 }, { path: G0109 }] });
+
+    const r = await run({ t, odp, storeDir, range: TWO_WEEKS });
+
+    assert.deepEqual(r.states, ["ipg240102.zip downloaded", "ipg240109.zip downloaded"]);
+    // 1 s between the two listing pages, then 5 s between the downloads.
+    assert.deepEqual(r.sleeps, [1000, 5000]);
+  });
+
+  test("a held file with no record is adopted, with no download", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102, record: false });
+
+    const r = await run({ t, odp: await odpFor({ listed: [{ path: G0102 }] }), storeDir });
+
+    assert.deepEqual(r.states, ["ipg240102.zip adopted"]);
+    assert.deepEqual(r.requests, [`api ${LISTING}`, `api ${LISTING}`]);
+    assert.deepEqual(await recordOf(storeDir, G0102), {
+      v: 1,
+      path: "PTGRXML/2024/ipg240102.zip",
+      filesize: ZIP.length,
+      sha256: ZIP_SHA,
+      lastmodified: MODIFIED,
+      verifiedat: NOW,
+      arrived: "manual",
+    });
+  });
+
+  test("a held file with no record that fails its zip test is bad, and left alone", async (t) => {
+    const storeDir = await tempDir();
+    const bad = Buffer.from(ZIP);
+    bad.fill(0xff, 40, 60);
+    await hold({ storeDir, path: G0102, bytes: bad, record: false });
+    const odp = await fakeOdp(({ apiBase }) => ({
+      api: {
+        [LISTING]: {
+          json: listingPage({
+            product: "PTGRXML",
+            files: [listingFile({ apiBase, path: G0102, fileSize: bad.length })],
+          }),
+        },
+      },
+    }));
+
+    const r = await run({ t, odp, storeDir });
+
+    assert.deepEqual(r.outcome, { complete: false });
+    assert.deepEqual(r.states, ["ipg240102.zip bad zip"]);
+    assert.equal(await exists(join(storeDir, `${storeFile(G0102)}.json`)), false);
+    assert.deepEqual(await readFile(join(storeDir, storeFile(G0102))), bad);
+  });
+
+  test("a truncated held file is bad with reason size, and nothing is fetched", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102 });
+    const file = join(storeDir, storeFile(G0102));
+    await writeFile(file, ZIP.subarray(0, 50));
+
+    const r = await run({ t, odp: await odpFor({ listed: [{ path: G0102 }] }), storeDir });
+
+    assert.deepEqual(r.states, ["ipg240102.zip bad size"]);
+    assert.deepEqual(r.requests, []);
+    assert.deepEqual(r.warnings.slice(1), [
+      `ipg240102.zip: bad (size): 50 bytes, record says ${ZIP.length}; left in place`,
+    ]);
+    assert.equal((await stat(file)).size, 50);
+  });
+
+  test("an unreadable record is bad with reason record, and not rewritten", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102 });
+    await writeFile(join(storeDir, `${storeFile(G0102)}.json`), "{nope");
+
+    const r = await run({ t, odp: await odpFor({}), storeDir });
+
+    assert.deepEqual(r.states, ["ipg240102.zip bad record"]);
+    assert.equal(await readFile(join(storeDir, `${storeFile(G0102)}.json`), "utf8"), "{nope");
+  });
+
+  test("a file not in the listing is skipped as unlisted, and the run goes on", async (t) => {
+    const storeDir = await tempDir();
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0109 }] }),
+      storeDir,
+      range: TWO_WEEKS,
+    });
+
+    assert.deepEqual(r.outcome, { complete: false });
+    assert.deepEqual(r.states, ["ipg240102.zip skipped unlisted", "ipg240109.zip downloaded"]);
+  });
+
+  test("a held file whose listing changed is bad with reason changed", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0109 });
+    const odp = await odpFor({
+      listed: [{ path: G0102 }, { path: G0109, lastModified: "2025-06-01 00:00:00" }],
+    });
+
+    const r = await run({ t, odp, storeDir, range: TWO_WEEKS });
+
+    assert.deepEqual(r.states, ["ipg240102.zip downloaded", "ipg240109.zip bad changed"]);
+    assert.deepEqual(
+      r.requests.filter((q) => q.includes("ipg240109")),
+      [],
+    );
+  });
+
+  test("too little free space skips the file and sends nothing for it", async (t) => {
+    const storeDir = await tempDir();
+    const odp = await fakeOdp(({ apiBase }) => ({
+      api: {
+        [LISTING]: {
+          json: listingPage({
+            product: "PTGRXML",
+            files: [listingFile({ apiBase, path: G0102, fileSize: 2 * 1024 ** 3 })],
+          }),
+        },
+      },
+    }));
+
+    const r = await run({
+      t,
+      odp,
+      storeDir,
+      statfs: async () => ({ bavail: 1024 ** 3, bsize: 1 }),
+    });
+
+    assert.deepEqual(r.states, ["ipg240102.zip skipped no-space"]);
+    assert.deepEqual(r.requests, [`api ${LISTING}`, `api ${LISTING}`]);
+    assert.deepEqual(r.warnings.slice(1), [
+      `ipg240102.zip: ${join(storeDir, ".staging")} has 1073741824 bytes free, needs 2415919104; skipped`,
+    ]);
+  });
+
+  test("HTML on the signed leg stops the run and deletes the .part", async (t) => {
+    const storeDir = await tempDir();
+    const odp = await odpFor({
+      listed: [{ path: G0102 }, { path: G0109 }],
+      signed: { body: "<html>blocked</html>", headers: { "content-type": "text/html" } },
+    });
+
+    const r = await run({ t, odp, storeDir, range: TWO_WEEKS });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.name, "StopError");
+    assert.equal(
+      r.outcome.err.message,
+      'ipg240102.zip: download ended "html" (HTTP 200); stopped the run',
+    );
+    assert.deepEqual(r.results, []);
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+    assert.equal(await exists(join(storeDir, storeFile(G0102))), false);
+    assert.equal(r.requests.filter((q) => q.includes("ipg240109")).length, 0);
+  });
+
+  test("a download 429 stops with the website link, the store path, and the docs", async (t) => {
+    const storeDir = await tempDir();
+    const odp = await odpFor({ listed: [{ path: G0102 }], api: { status: 429 } });
+
+    const r = await run({ t, odp, storeDir });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(
+      r.outcome.err.message,
+      `ipg240102.zip: download ended "quota-429" (HTTP 429); stopped the run. The key is blocked until 2026-11-22T00:00:00.000Z, and the file may be at its yearly cap: download it by hand at https://data.uspto.gov/ui/datasets/products/files/PTGRXML/2024/ipg240102.zip (the website allows a few tries per file); save it at ${join(storeDir, "uspto/ptgrxml/2024/ipg240102.zip")}, and a run after 2026-11-22T00:00:00.000Z adopts it with no download; see https://github.com/ipalytics/patent-fetch/blob/main/docs/downloads.md#downloading-a-capped-file-by-hand`,
+    );
+    assert.deepEqual(r.results, []);
+  });
+
+  test("a listing URI that doesn't match the catalog path sends nothing", async (t) => {
+    const storeDir = await tempDir();
+    const odp = await fakeOdp(({ apiBase }) => ({
+      api: {
+        [LISTING]: {
+          json: listingPage({
+            product: "PTGRXML",
+            files: [
+              listingFile({ apiBase, path: "PTGRXML/2023/ipg240102.zip", fileSize: ZIP.length }),
+            ],
+          }),
+        },
+      },
+    }));
+
+    const r = await run({ t, odp, storeDir });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(
+      r.outcome.err.message,
+      "ipg240102.zip: its listing URI doesn't match the catalog path PTGRXML/2024/ipg240102.zip; sent nothing",
+    );
+    assert.deepEqual(r.requests, [`api ${LISTING}`, `api ${LISTING}`]);
+  });
+
+  test("two products, one unrecorded: only that product's listing is fetched, once", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: "PTGRAPS/2001/pftaps20011225_wk52.zip" });
+    await hold({ storeDir, path: "PTGRXML/2002/pg020101.zip", record: false });
+    const odp = await fakeOdp(({ apiBase }) => ({
+      api: {
+        [LISTING]: {
+          json: listingPage({
+            product: "PTGRXML",
+            files: [
+              listingFile({ apiBase, path: "PTGRXML/2002/pg020101.zip", fileSize: ZIP.length }),
+            ],
+          }),
+        },
+      },
+    }));
+
+    const r = await run({ t, odp, storeDir, range: { from: "2001-12-25", to: "2002-01-01" } });
+
+    assert.deepEqual(r.states, ["pftaps20011225_wk52.zip held", "pg020101.zip adopted"]);
+    assert.deepEqual(r.requests, [`api ${LISTING}`, `api ${LISTING}`]);
+  });
+
+  test("a store dir is required", async (t) => {
+    const r = await run({ t, odp: await odpFor({}), storeDir: "" });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.message, "--store-dir: required (or set PATENT_FETCH_STORE_DIR)");
+  });
+
+  test("the API key is required, before any request", async (t) => {
+    const r = await run({ t, odp: await odpFor({}), storeDir: await tempDir(), env: {} });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.name, "UsageError");
+    assert.equal(r.outcome.err.message, "USPTO_API_KEY: not set; a download run needs the API key");
+    assert.deepEqual(r.requests, []);
+  });
+});
+
+describe("download, ledger on", () => {
+  /**
+   * A ledger with host `a`'s file holding `records`.
+   *
+   * @param {object[]} [records]
+   */
+  const ledger = async (records = []) => {
+    const root = await tempDir();
+    const file = join(root, "uspto", "default", "attempts.a.jsonl");
+    await put({ path: file, text: jsonl(records) });
+    return {
+      root,
+      /** @returns {Promise<Record<string, unknown>[]>} */
+      records: async () =>
+        (await readFile(file, "utf8"))
+          .trimEnd()
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => JSON.parse(l)),
+    };
+  };
+
+  /** @param {number} n */
+  const okAttempts = (n) =>
+    Array.from({ length: n }, (_, i) => [
+      reserveRec({ id: `r.${i}`, at: "2026-06-01T00:00:00.000Z" }),
+      outcomeRec({ id: `r.${i}`, at: "2026-06-01T00:00:01.000Z" }),
+    ]).flat();
+
+  test("a download is reserved, sent, and recorded ok", async (t) => {
+    const storeDir = await tempDir();
+    const l = await ledger();
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      storeDir,
+      ledgerDir: l.root,
+    });
+
+    assert.deepEqual(r.states, ["ipg240102.zip downloaded"]);
+    assert.deepEqual(r.warnings, []);
+    const records = await l.records();
+    assert.deepEqual(
+      records.map((x) => [x.type, x.file ?? x.result]),
+      [
+        ["reserve", "PTGRXML/ipg240102.zip"],
+        ["outcome", "ok"],
+      ],
+    );
+    assert.equal(records[0]?.path, G0102);
+  });
+
+  test("quota-cap is refused, and the run goes on", async (t) => {
+    const storeDir = await tempDir();
+    const l = await ledger(okAttempts(15));
+    const odp = await odpFor({ listed: [{ path: G0102 }, { path: G0109 }] });
+
+    const r = await run({ t, odp, storeDir, ledgerDir: l.root, range: TWO_WEEKS });
+
+    assert.deepEqual(r.outcome, { complete: false });
+    assert.deepEqual(r.states, ["ipg240102.zip refused quota-cap", "ipg240109.zip downloaded"]);
+    assert.equal(r.requests.filter((q) => q.includes("ipg240102")).length, 0);
+    assert.deepEqual(r.warnings, [
+      `PTGRXML/ipg240102.zip: refused; 15 attempts counted since 2025-11-15T12:00:00.000Z reach the cap of 15; download it by hand at https://data.uspto.gov/ui/datasets/products/files/PTGRXML/2024/ipg240102.zip (the website allows a few tries per file); save it at ${join(storeDir, "uspto/ptgrxml/2024/ipg240102.zip")}, and the next run adopts it with no download; see https://github.com/ipalytics/patent-fetch/blob/main/docs/downloads.md#downloading-a-capped-file-by-hand`,
+    ]);
+  });
+
+  test("needs-allow-repeat stops the run with a refused line", async (t) => {
+    const storeDir = await tempDir();
+    const l = await ledger([
+      reserveRec({ id: "r.1", at: "2026-06-01T00:00:00.000Z" }),
+      outcomeRec({ id: "r.1", at: "2026-06-01T00:00:01.000Z", result: "html" }),
+    ]);
+    const odp = await odpFor({ listed: [{ path: G0102 }, { path: G0109 }] });
+
+    const r = await run({ t, odp, storeDir, ledgerDir: l.root, range: TWO_WEEKS });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.name, "StopError");
+    assert.match(
+      r.outcome.err.message,
+      /^PTGRXML\/ipg240102\.zip: refused; an earlier attempt at 2026-06-01T00:00:00\.000Z ended "html"/,
+    );
+    assert.deepEqual(r.states, ["ipg240102.zip refused needs-allow-repeat"]);
+    assert.deepEqual(r.requests, [`api ${LISTING}`, `api ${LISTING}`]);
+  });
+
+  test("--allow-repeat sends past an earlier failure", async (t) => {
+    const storeDir = await tempDir();
+    const l = await ledger([
+      reserveRec({ id: "r.1", at: "2026-06-01T00:00:00.000Z" }),
+      outcomeRec({ id: "r.1", at: "2026-06-01T00:00:01.000Z", result: "html" }),
+    ]);
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      storeDir,
+      ledgerDir: l.root,
+      allowRepeat: true,
+    });
+
+    assert.deepEqual(r.states, ["ipg240102.zip downloaded"]);
+  });
+
+  test("a download 429 is recorded quota-429 and stops the run", async (t) => {
+    const storeDir = await tempDir();
+    const l = await ledger();
+    const odp = await odpFor({ listed: [{ path: G0102 }, { path: G0109 }], api: { status: 429 } });
+
+    const r = await run({ t, odp, storeDir, ledgerDir: l.root, range: TWO_WEEKS });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(
+      r.outcome.err.message,
+      `ipg240102.zip: download ended "quota-429" (HTTP 429); stopped the run. The key is blocked until 2026-11-22T00:00:00.000Z, and the file may be at its yearly cap: download it by hand at https://data.uspto.gov/ui/datasets/products/files/PTGRXML/2024/ipg240102.zip (the website allows a few tries per file); save it at ${join(storeDir, "uspto/ptgrxml/2024/ipg240102.zip")}, and a run after 2026-11-22T00:00:00.000Z adopts it with no download; see https://github.com/ipalytics/patent-fetch/blob/main/docs/downloads.md#downloading-a-capped-file-by-hand`,
+    );
+    assert.deepEqual(
+      (await l.records()).map((x) => x.result ?? x.type),
+      ["reserve", "quota-429"],
+    );
+    assert.equal(r.requests.filter((q) => q.includes("ipg240109")).length, 0);
+  });
+
+  test("a listing 429 appends a block and stops with no retry", async (t) => {
+    const storeDir = await tempDir();
+    const l = await ledger();
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listing: { status: 429 } }),
+      storeDir,
+      ledgerDir: l.root,
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.message, "PTGRXML listing: HTTP 429; stopped the run with no retry");
+    assert.deepEqual(r.requests, [`api ${LISTING}`]);
+    const [block] = await l.records();
+    assert.equal(block?.type, "block");
+    assert.equal(block?.call, "listing");
+    assert.deepEqual(block?.detail, { product: "PTGRXML", status: 429, offset: 0 });
+  });
+
+  test("a blocked key sends no request", async (t) => {
+    const storeDir = await tempDir();
+    const l = await ledger([
+      { v: 1, type: "block", id: "r.b1", at: "2026-11-15T06:00:00.000Z", call: "listing" },
+    ]);
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      storeDir,
+      ledgerDir: l.root,
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(
+      r.outcome.err.message,
+      "the API key is blocked by an HTTP 429 at 2026-11-15T06:00:00.000Z until 2026-11-22T00:00:00.000Z (or run `patent-fetch ledger unblock`); sent no listing call",
+    );
+    assert.deepEqual(r.requests, []);
+  });
+
+  test("a no-space skip appends nothing to the ledger", async (t) => {
+    const storeDir = await tempDir();
+    const l = await ledger();
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      storeDir,
+      ledgerDir: l.root,
+      statfs: async () => ({ bavail: 0, bsize: 1 }),
+    });
+
+    assert.deepEqual(r.states, ["ipg240102.zip skipped no-space"]);
+    assert.deepEqual(await l.records(), []);
+  });
+});
+
+describe("download --check", () => {
+  /**
+   * Every file under `dir` with its bytes, for byte-for-byte comparisons.
+   *
+   * @param {string} dir
+   */
+  const snapshot = async (dir) => {
+    const files = await readdir(dir, { recursive: true, withFileTypes: true });
+    const entries = await Promise.all(
+      files
+        .filter((f) => f.isFile())
+        .map(async (f) => {
+          const path = join(f.parentPath, f.name);
+          return [relative(dir, path), (await readFile(path)).toString("base64")];
+        }),
+    );
+    return Object.fromEntries(entries.toSorted());
+  };
+
+  test("a complete set: held, no requests, no key needed", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102 });
+    await hold({ storeDir, path: G0109 });
+
+    const r = await run({
+      t,
+      odp: await odpFor({}),
+      storeDir,
+      range: TWO_WEEKS,
+      check: true,
+      env: {},
+    });
+
+    assert.deepEqual(r.outcome, { complete: true });
+    assert.deepEqual(r.states, ["ipg240102.zip held", "ipg240109.zip held"]);
+    assert.deepEqual(r.requests, []);
+    assert.deepEqual(r.warnings, []);
+  });
+
+  test("gaps: missing and adoptable, with the tree unchanged", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0109, record: false });
+    const before = await snapshot(storeDir);
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }, { path: G0109 }] }),
+      storeDir,
+      range: TWO_WEEKS,
+      check: true,
+    });
+
+    assert.deepEqual(r.outcome, { complete: false });
+    assert.deepEqual(r.states, ["ipg240102.zip missing", "ipg240109.zip adoptable"]);
+    assert.deepEqual(r.requests, [`api ${LISTING}`, `api ${LISTING}`]);
+    assert.deepEqual(await snapshot(storeDir), before);
+  });
+
+  test("an orphan record is missing", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102 });
+    await rm(join(storeDir, storeFile(G0102)));
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      storeDir,
+      check: true,
+    });
+
+    assert.deepEqual(r.states, ["ipg240102.zip missing"]);
+  });
+
+  test("an unrecorded file with no API key is a usage error", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102, record: false });
+
+    const r = await run({ t, odp: await odpFor({}), storeDir, check: true, env: {} });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.name, "UsageError");
+    assert.equal(
+      r.outcome.err.message,
+      "USPTO_API_KEY: not set; the PTGRXML listing needs the API key",
+    );
+    assert.deepEqual(r.requests, []);
+  });
+
+  test("a listing 429 still appends a block, under a brief lock", async (t) => {
+    const storeDir = await tempDir();
+    const root = await tempDir();
+    const file = join(root, "uspto", "default", "attempts.a.jsonl");
+    await put({ path: file, text: "" });
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listing: { status: 429 } }),
+      storeDir,
+      check: true,
+      ledgerDir: root,
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.deepEqual(
+      (await readFile(file, "utf8"))
+        .trimEnd()
+        .split("\n")
+        .map((l) => JSON.parse(l).type),
+      ["block"],
+    );
+    assert.deepEqual(await readdir(join(root, "uspto", "default")), ["attempts.a.jsonl"]);
+  });
+});
+
+describe("summarize", () => {
+  test("counts states in a fixed order", () => {
+    assert.equal(
+      summarize(["held", "downloaded", "held", "bad", "downloaded", "held"]),
+      "2 downloaded, 3 held, 1 bad",
+    );
+    assert.equal(summarize([]), "0 files");
+  });
+});

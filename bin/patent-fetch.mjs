@@ -12,6 +12,7 @@ import {
   ledgerUnblock,
   ledgerUnlock,
 } from "../lib/actions/ledger.mjs";
+import { download, summarize } from "../lib/actions/download.mjs";
 import { list } from "../lib/actions/list.mjs";
 import { todayUtc } from "../lib/dates.mjs";
 import { StopError, UsageError } from "../lib/errors.mjs";
@@ -220,6 +221,104 @@ Options:
     },
   },
   {
+    name: "download",
+    summary: "Download bulk files into a store, or check what it holds",
+    options: {
+      type: { type: "string", default: "grant" },
+      country: { type: "string", default: "US" },
+      year: { type: "string" },
+      from: { type: "string" },
+      to: { type: "string" },
+      "store-dir": { type: "string" },
+      "staging-dir": { type: "string" },
+      check: { type: "boolean" },
+      ...LEDGER_OPTIONS,
+      "no-ledger": { type: "boolean" },
+      "allow-repeat": { type: "boolean" },
+      "on-busy": { type: "string", default: "stop" },
+      "wait-max": { type: "string", default: "30m" },
+    },
+    help: `Usage: patent-fetch download [options]
+
+Download the files "patent-fetch list" prints for the same range into a store, one at a time.
+Files already held are checked, not fetched. A held file with no record (such as one saved from
+the ODP website) is checked against ODP's listing and adopted. A bad or changed file is flagged and
+left alone, never downloaded again.
+
+Prints one JSON line per file on stdout, and a summary on stderr. Exits 0 when every file is held,
+adopted, or downloaded, and 2 otherwise. Needs USPTO_API_KEY, except with --check when every file
+in range has a record.
+
+Range:
+  --type <grant|application>  File type (default: grant)
+  --country <US>              Country; only US is supported (default: US)
+  --year <YYYY>               One calendar year; use instead of --from/--to
+  --from <date>               Range start: YYYY, YYYY-MM, or YYYY-MM-DD
+                              (default: the first week of the type)
+  --to <date>                 Range end, same formats (default: today, UTC)
+
+Store:
+  --store-dir <path>          Store directory (default: $PATENT_FETCH_STORE_DIR); files go to
+                              <store-dir>/<source>/<product>/<year>/<file>, lowercased
+  --staging-dir <path>        Where downloads land until checked
+                              (default: <store-dir>/.staging)
+  --check                     Report each file as held, adoptable, missing, bad, or skipped,
+                              with no downloads and no writes; exits 0 only when all are held
+
+Ledger:
+  --ledger-dir <path>         Ledger directory (default: $PATENT_FETCH_LEDGER_DIR); off when
+                              neither is set
+  --no-ledger                 Turn the ledger off, even when $PATENT_FETCH_LEDGER_DIR is set
+  --source <name>             Data source whose rules apply (default: uspto)
+  --key-label <label>         Name for the API key or account (default: default)
+  --host <name>               This machine's host name (default: $PATENT_FETCH_HOST, else the
+                              name saved by "ledger init")
+  --allow-repeat              Try a file again after an earlier attempt that didn't succeed
+  --on-busy <stop|wait>       When another run holds the lock (default: stop)
+  --wait-max <time>           Longest wait with --on-busy wait, such as 90s, 30m, or 2h
+                              (default: 30m)
+  -h, --help                  Show this help`,
+    run: async ({ values }) => {
+      /** @type {import("../lib/actions/download.mjs").FileState[]} */
+      const states = [];
+      let started = false;
+      try {
+        const { complete } = await download({
+          type: str(values.type),
+          country: str(values.country),
+          year: str(values.year),
+          from: str(values.from),
+          to: str(values.to),
+          today: todayUtc(),
+          storeDir: str(values["store-dir"]),
+          stagingDir: str(values["staging-dir"]),
+          source: str(values.source),
+          check: values.check === true,
+          ledgerDir: str(values["ledger-dir"]),
+          noLedger: values["no-ledger"] === true,
+          keyLabel: str(values["key-label"]),
+          host: str(values.host),
+          allowRepeat: values["allow-repeat"] === true,
+          onBusy: str(values["on-busy"]),
+          waitMax: str(values["wait-max"]),
+          env: process.env,
+          onResult: (result) => {
+            states.push(result.state);
+            console.log(JSON.stringify(result));
+          },
+          warn,
+        });
+        started = true;
+
+        return complete ? 0 : 2;
+      } finally {
+        if (started || states.length > 0) {
+          warn(summarize(states));
+        }
+      }
+    },
+  },
+  {
     name: "ledger",
     summary: "Create and inspect the optional download ledger",
     subcommands: LEDGER_COMMANDS,
@@ -238,7 +337,7 @@ Run "patent-fetch ledger <command> --help" for a command's options.`,
 const USAGE = `Usage: patent-fetch <command> [options]
 
 Commands:
-${COMMANDS.map(({ name, summary }) => `  ${name.padEnd(8)}${summary}`).join("\n")}
+${COMMANDS.map(({ name, summary }) => `  ${name.padEnd(10)}${summary}`).join("\n")}
 
 Run "patent-fetch <command> --help" for a command's options.`;
 

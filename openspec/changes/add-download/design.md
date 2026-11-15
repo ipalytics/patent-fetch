@@ -113,15 +113,17 @@ across `unzip` builds.
 
 - **Listing:** `GET /api/v1/datasets/products/{product}?offset&limit&includeFiles=true` with
   `x-api-key`. Page by `offset` until a page is empty or adds no new `fileName`, and take the union.
-  Never trust ODP's count fields. Parse `fileSize` as a safe integer, or the listing is bad (stop).
+  Never trust ODP's count fields. Parse `fileSize` as a safe integer, and require a `fileLastModifiedDateTime` string (the
+  record's `lastmodified`), or the listing is bad (stop).
   Pages start at least 1 s apart. Retry once after 5 s on a network error or 5xx.
-- **Download, first leg:** the listing's `fileDownloadURI`, which must start with the API file path,
+- **Download, first leg:** the listing's `fileDownloadURI`, which must be the API file URI for the
+  catalog path (so layout, record, and URI agree),
   with `x-api-key` and `redirect: "manual"`. Expect a 302.
 - **Download, second leg:** the `Location` URL, with only `user-agent`. No key, no range. Stop if
   the redirect stays on the API host. Log the URL without its query string, but keep `Expires` in the
   outcome's `detail`, since its lifetime is still unmeasured.
 - **Checks:** `text/html` or a body starting with `<` → `html`. No `PK\x03\x04` signature, a size
-  that doesn't match `Content-Length` or `fileSize`, or a failed full zip test → `rejected`. The
+  that doesn't match `fileSize` (or `Content-Length`, when sent), or a failed full zip test → `rejected`. The
   sha256 is computed while streaming.
 - **Pacing:** download starts at least 5 s apart. Serial throughout.
 - **Any download outcome other than `ok` stops the run.** A bad body may be a WAF or block page, and

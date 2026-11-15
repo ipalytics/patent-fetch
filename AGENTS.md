@@ -58,6 +58,7 @@ Behavior changes go through OpenSpec: propose in `openspec/changes/`, implement,
 - **Imports:** `node:` built-ins, a blank line, then local files.
 - **Tests assert literal expected values**, not values rebuilt from the code under test. Tests may
   import JSON fixtures (`with { type: "json" }`); `lib` doesn't, for now.
+- **Tests go in `describe` suites**, one per function or behavior, with no top-level `test()` calls.
 - **`UsageError` messages start with the flag** they're about (`--from: invalid date`). Shared
   helpers such as `parseBound` take the flag name from the caller; an action may name its own
   options' flags.
