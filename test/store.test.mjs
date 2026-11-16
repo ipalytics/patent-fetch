@@ -240,6 +240,26 @@ describe("probe", () => {
     });
   });
 
+  test("a directory at the store path stops", async () => {
+    const root = await tempDir();
+    await put({ path: join(file(root), "x"), text: "" });
+
+    await assert.rejects(probe({ root, source: "uspto", path }), {
+      name: "StopError",
+      message: `${file(root)}: not a regular file; move it aside, then run again`,
+    });
+  });
+
+  test("a store path that can't be read stops, rather than counting as missing", async () => {
+    const root = await tempDir();
+    await put({ path: join(root, "uspto", "ptgrxml"), text: "a file where a directory goes" });
+
+    await assert.rejects(probe({ root, source: "uspto", path }), {
+      name: "StopError",
+      message: `${file(root)}: can't read it (ENOTDIR); stopped the run`,
+    });
+  });
+
   test("unreadable record", async (t) => {
     const root = await tempDir();
     const recordFile = `${file(root)}.json`;
@@ -256,13 +276,5 @@ describe("probe", () => {
       result.recordError,
       process.getuid?.() === 0 ? 'missing "v"' : "unreadable: EACCES",
     );
-  });
-
-  test("a directory at the store path isn't a file", async () => {
-    const root = await tempDir();
-
-    await mkdir(file(root), { recursive: true });
-
-    assert.equal((await probe({ root, source: "uspto", path })).present, false);
   });
 });

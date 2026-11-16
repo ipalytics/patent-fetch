@@ -410,6 +410,44 @@ describe("download, ledger off", () => {
     assert.equal(r.requests.filter((q) => q.includes("ipg240109")).length, 0);
   });
 
+  test("a file that appears in the store during the download is kept, and the run stops", async (t) => {
+    const storeDir = await tempDir();
+    const target = join(storeDir, storeFile(G0102));
+    /** Runs after the probe and before the download, like a manual save mid-run. */
+    const statfs = async () => {
+      await put({ path: target, text: "saved by hand" });
+      return PLENTY();
+    };
+
+    const r = await run({ t, odp: await odpFor({ listed: [{ path: G0102 }] }), storeDir, statfs });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.name, "StopError");
+    assert.equal(
+      r.outcome.err.message,
+      `ipg240102.zip: a file appeared at ${target} during the download; left it in place, deleted the download, and stopped the run. The next run checks that file, and adopts or flags it`,
+    );
+    assert.equal(await readFile(target, "utf8"), "saved by hand");
+    assert.equal(await exists(`${target}.json`), false);
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+  });
+
+  test("a directory at a store path stops the run before any request", async (t) => {
+    const storeDir = await tempDir();
+    const target = join(storeDir, storeFile(G0102));
+    await put({ path: join(target, "x"), text: "" });
+
+    const r = await run({ t, odp: await odpFor({ listed: [{ path: G0102 }] }), storeDir });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.name, "StopError");
+    assert.equal(
+      r.outcome.err.message,
+      `${target}: not a regular file; move it aside, then run again`,
+    );
+    assert.deepEqual(r.requests, []);
+  });
+
   test("a download 429 stops with the website link, the store path, and the docs", async (t) => {
     const storeDir = await tempDir();
     const odp = await odpFor({ listed: [{ path: G0102 }], api: { status: 429 } });

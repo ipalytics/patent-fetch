@@ -49,6 +49,20 @@ describe("staging files", () => {
     assert.deepEqual(await readdir(join(root, ".staging")), []);
     assert.deepEqual(await readdir(join(root, "uspto", "ptgrxml", "2024")), ["ipg240102.zip"]);
   });
+
+  test("moveIntoStore never replaces a file already at the target", async () => {
+    const root = await tempDir();
+    const from = join(root, ".staging", "ipg240102.zip.part");
+    const to = join(root, "uspto", "ptgrxml", "2024", "ipg240102.zip");
+    await put({ path: from, text: "downloaded" });
+    await put({ path: to, text: "saved by hand" });
+
+    await assert.rejects(moveIntoStore({ from, to }), { code: "EEXIST" });
+
+    assert.equal(await readFile(to, "utf8"), "saved by hand");
+    assert.equal(await readFile(from, "utf8"), "downloaded");
+    assert.deepEqual(await readdir(join(root, "uspto", "ptgrxml", "2024")), ["ipg240102.zip"]);
+  });
 });
 describe("checkSpace", () => {
   /**

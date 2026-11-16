@@ -59,7 +59,9 @@ written only after the file passed the listing size check and the full zip test.
 
 A download SHALL be written to `<file>.part` in the staging directory, `--staging-dir` (default
 `<store-dir>/.staging`), and moved into the store only after it passes every check. A `.part` left
-by an earlier run SHALL be deleted before that file's next download, which starts from zero.
+by an earlier run SHALL be deleted before that file's next download, which starts from zero. The
+move SHALL NOT replace a file already at the store path: if one appeared during the download, the
+run SHALL leave it in place, delete the `.part`, write no record, and stop, exit 2.
 
 #### Scenario: Default staging
 
@@ -70,6 +72,18 @@ by an earlier run SHALL be deleted before that file's next download, which start
 
 - **WHEN** staging holds `ipg240102.zip.part` from a crashed run and the file is downloaded again
 - **THEN** the old `.part` is deleted and the download starts from the first byte
+
+#### Scenario: File saved during the download
+
+- **WHEN** the user saves `ipg240102.zip` at its store path while a run is downloading it
+- **THEN** the saved file is kept, the download is deleted, and the run stops; the next run checks
+  the saved file and adopts or flags it
+
+#### Scenario: Store path isn't a file
+
+- **WHEN** a directory sits at a file's store path, or the path can't be read for a reason other
+  than not existing
+- **THEN** the run stops, exit 2, naming the path, before any request for that file
 
 ### Requirement: Held file with a record
 
