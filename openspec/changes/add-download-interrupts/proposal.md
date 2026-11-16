@@ -14,9 +14,6 @@ sleeps, has no timeout and can hang until someone notices.
   third exits at once.
 - **SIGTERM aborts the downloads in flight at once**, as today, recording `aborted` with the ledger
   on.
-- **No assumption of one download at a time.** Today a run has one download in flight, but every
-  stop applies to all of them, so `add-source-pacing` can add concurrency without changing these
-  requirements.
 - **Stall timeout.** A download that gets no data for `--stall-timeout` (default `60s`) is
   abandoned: its `.part` is deleted, the run stops with exit 2, and with the ledger on the outcome is
   a new result, `stalled`. Like `aborted`, the next try needs `--allow-repeat`.
@@ -56,7 +53,7 @@ None.
 - Code: `lib/actions/download.mjs` (stop stages, run loop), `lib/ledger/run.mjs` (signal handling
   moves to one shared place), `lib/odp.mjs` (stall timer on both request legs), `lib/ledger/records.mjs`
   (`stalled` result), `bin/patent-fetch.mjs` (flag and help).
-- Ledger files: a `stalled` line is valid only to this version. An older patent-fetch reading a
-  synced ledger with one stops with exit 2 on it as a corrupt line, so update every host first.
+- Ledger files: a `stalled` line is valid only to this version. No other host reads the ledger
+  yet, so there's no compatibility step.
 - Docs: `docs/downloads.md`, `docs/ledger.md`, `README.md`.
 - No new dependencies.

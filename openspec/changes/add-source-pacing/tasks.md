@@ -43,5 +43,7 @@
 
 ## Workflow follow-up
 
+- Deferred until a source allows more than one download at a time. Group 1 (pacing in the
+  policy) can be built on its own sooner.
 - Implement after `add-download-interrupts` is archived.
 - Archive after review: `/opsx:archive`.

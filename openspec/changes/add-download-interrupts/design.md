@@ -27,11 +27,10 @@ legs and to the body pipeline, with no timer. Listing calls already have their o
 A new `lib/stop.mjs` exposes a stop controller with two signals: `stopping` (first SIGINT) and
 `abort` (second SIGINT or any SIGTERM). A signal after `abort` removes the handlers and re-raises
 itself. `withRun` and the ledger-off path both take this controller instead of installing their own
-handlers. The controller is shared by every download in flight, not tied to one, so the stages work
-unchanged when `add-source-pacing` allows several. The run loop checks `stopping` before each file
-and after the pacing wait. A download's
-`send` gets only `abort`, so a first SIGINT never touches it. Listing calls and the pacing wait get
-`stopping`.
+handlers. It tracks its downloads in a set, not a single slot, so the stages hold if a later change
+allows several at once. The run loop checks `stopping` before each file and after the pacing wait.
+A download's `send` gets only `abort`, so a first SIGINT never touches it. Listing calls and the
+pacing wait get `stopping`.
 
 _Alternative:_ add a stage to each of the two handlers. Rejected: the stage logic, coalescing, and
 messages would be written twice.
@@ -48,12 +47,14 @@ _Alternative:_ SIGTERM graceful too. Rejected for the reason above.
 ### 3. Coalesce SIGINTs within 1 s
 
 A Ctrl-C goes to the whole foreground process group. A wrapper in that group that also forwards
-signals, such as `op run` (not verified), can deliver one keypress twice, which would skip the
-graceful stage. So a SIGINT within 1 s of the last one counts as the same one. A real second press
-comes later than that. SIGTERM isn't coalesced.
+signals can deliver one keypress twice, which would skip the graceful stage. Downloads run under
+`op run`, which may do this (task 1.1 checks and records the answer here). So a SIGINT within 1 s
+of the last one counts as the same one. A real second press comes later than that. SIGTERM isn't
+coalesced. The code carries a comment saying why, naming `op run`, so the rule isn't removed as
+needless.
 
-_Alternative:_ no coalescing. Rejected unless the `op run` check in tasks shows a single delivery;
-even then, coalescing costs little.
+_Alternative:_ no coalescing. Rejected whatever the check shows: coalescing costs a few lines, and
+any wrapper may forward signals.
 
 ### 4. A graceful stop exits 2
 
@@ -86,7 +87,7 @@ happened and what to do. Since it isn't a verified success or `quota-429`, the e
 `--allow-repeat` rule covers it with no change.
 
 _Alternative:_ `http-error` with `detail.reason: "stalled"`, which older versions read fine.
-Rejected: a stall isn't an HTTP error, and every host runs this repo. The cost is in Risks.
+Rejected: a stall isn't an HTTP error, and no older version reads this ledger.
 
 ### 7. Default 60 s
 
@@ -107,8 +108,6 @@ Nothing adds or repeats a request. The cap and `--allow-repeat` rules are unchan
 
 ## Risks / Trade-offs
 
-- [An older patent-fetch reads a synced ledger with a `stalled` line and stops with exit 2, calling
-  it corrupt] → Update every host before downloading with this version. The docs say so.
 - [The 1 s coalescing swallows a quick double Ctrl-C meant to abort] → The message after the first
   says to press again, and a third press still exits at once.
 - [A graceful stop on a slow file takes a while] → The message names the files. A second Ctrl-C
@@ -118,6 +117,4 @@ Nothing adds or repeats a request. The cap and `--allow-repeat` rules are unchan
 
 ## Migration Plan
 
-No data migration. Ship docs and code together. Update every machine that shares a ledger before
-any of them downloads with this version. Rollback: an older version can't read a ledger holding a
-`stalled` line, so rolling back means fixing that line by hand.
+None. Ship docs and code together. To roll back, fix any `stalled` line in the ledger by hand.
