@@ -292,21 +292,12 @@ describe("cli: download", () => {
     );
   });
 
-  test("a bad --stall-timeout is a usage error naming the flag, before any request", async () => {
+  test("a bad --stall-timeout is a usage error naming the flag, before the key check", async () => {
     const dir = await tempDir();
     const results = [];
     for (const value of ["0s", "10"]) {
       results.push(
-        await cliWith(
-          { USPTO_API_KEY: "k" },
-          "download",
-          "--year",
-          "2024",
-          "--store-dir",
-          dir,
-          "--stall-timeout",
-          value,
-        ),
+        await cli("download", "--year", "2024", "--store-dir", dir, "--stall-timeout", value),
       );
     }
 
