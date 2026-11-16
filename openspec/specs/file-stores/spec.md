@@ -1,0 +1,134 @@
+# file-stores Specification
+
+## Purpose
+
+Where downloaded files are kept, how each kept file is recorded and verified, and how a held,
+adopted, or bad file is treated, so a file already held never spends ODP quota.
+
+## Requirements
+
+### Requirement: Store directory
+
+The disk store's root SHALL be `--store-dir` or `PATENT_FETCH_STORE_DIR`, the flag winning. A
+`download` run with neither SHALL exit 1 with an error that starts `--store-dir:`, before any
+request.
+
+#### Scenario: No store directory
+
+- **WHEN** the user runs `patent-fetch download --year 2024` with no `--store-dir` and no
+  `PATENT_FETCH_STORE_DIR`
+- **THEN** stderr has an error starting `--store-dir:`, no request is made, and the exit code is 1
+
+#### Scenario: Flag wins
+
+- **WHEN** `PATENT_FETCH_STORE_DIR` is `./a` and the run passes `--store-dir ./b`
+- **THEN** files are kept under `./b`
+
+### Requirement: Disk layout
+
+A file SHALL be kept at `<store-dir>/<source>/<product>/<year>/<file>`, where `<source>` is the
+run's `--source` (default `uspto`) and `<year>/<file>` is the file's ODP listing path under its
+product. Every path segment below `<store-dir>` SHALL be lowercase. The file's record SHALL be
+`<file>.json` beside it.
+
+#### Scenario: Grant file
+
+- **WHEN** `PTGRXML/2024/ipg240102.zip` is stored with `--store-dir ./s`
+- **THEN** it's at `./s/uspto/ptgrxml/2024/ipg240102.zip` and its record at
+  `./s/uspto/ptgrxml/2024/ipg240102.zip.json`
+
+### Requirement: File records
+
+A record SHALL be a JSON object with lowercase keys: `v` (`1`), `path` (the listing path, original
+case), `filesize` (the listing's `fileSize`), `sha256`, `lastmodified` (the listing's
+`fileLastModifiedDateTime`), `verifiedat` (UTC time), and `arrived` (`api` or `manual`). It SHALL be
+written only after the file passed the listing size check and the full zip test.
+
+#### Scenario: Record after a download
+
+- **WHEN** a downloaded file passes its checks and is moved into the store
+- **THEN** its record has `arrived: "api"`, the listing's `filesize` and `lastmodified`, and the
+  sha256 of the stored bytes
+
+#### Scenario: Original case kept
+
+- **WHEN** `PTGRXML/2024/ipg240102.zip` is recorded
+- **THEN** the record's `path` is `PTGRXML/2024/ipg240102.zip`
+
+### Requirement: Staging
+
+A download SHALL be written to `<file>.part` in the staging directory, `--staging-dir` (default
+`<store-dir>/.staging`), and moved into the store only after it passes every check. A `.part` left
+by an earlier run SHALL be deleted before that file's next download, which starts from zero.
+
+#### Scenario: Default staging
+
+- **WHEN** a run downloads a file with `--store-dir ./s` and no `--staging-dir`
+- **THEN** the bytes land in `./s/.staging/` until checked, and only then appear at the store path
+
+#### Scenario: Leftover part file
+
+- **WHEN** staging holds `ipg240102.zip.part` from a crashed run and the file is downloaded again
+- **THEN** the old `.part` is deleted and the download starts from the first byte
+
+### Requirement: Held file with a record
+
+A file at its store path with a record SHALL count as verified when its size equals the record's
+`filesize` and its zip structure (central directory) is intact. No listing call SHALL be made for
+it unless the run already fetched that product's listing.
+
+#### Scenario: Held and intact
+
+- **WHEN** the store holds a file whose size matches its record and whose central directory is
+  intact
+- **THEN** it's reported `held`, and no ODP request is made for it
+
+### Requirement: Adopting a held file without a record
+
+A file at its store path with no record SHALL be checked against the listing's `fileSize` and the
+full zip test. If it passes, a record with `arrived: "manual"` SHALL be written, with no ODP
+download and nothing appended to the ledger.
+
+#### Scenario: File saved from the website
+
+- **WHEN** the user saves a file from its `webUrl` at its store path, and a run reaches it
+- **THEN** the run fetches the listing, checks the file, writes its record with
+  `arrived: "manual"`, reports it `adopted`, and makes no download for it
+
+### Requirement: Bad copies are flagged, never replaced
+
+A held file that fails its check, or whose record is unreadable, SHALL be left in place with its
+record. The run SHALL make no download for it, name the file and the reason on stderr, go on to
+other files, and exit 2 at the end.
+
+#### Scenario: Truncated held file
+
+- **WHEN** the store holds a file smaller than its record's `filesize`
+- **THEN** it's reported `bad` with reason `size`, nothing is downloaded or deleted, and the run
+  exits 2 at the end
+
+#### Scenario: Unreadable record
+
+- **WHEN** a held file's `.json` record isn't valid JSON
+- **THEN** it's reported `bad` with reason `record`, and nothing is downloaded or rewritten
+
+### Requirement: Changed upstream
+
+When a run has a product's listing, a held file whose record's `filesize` or `lastmodified`
+differs from the listing SHALL be flagged `bad` with reason `changed`, and SHALL NOT be downloaded.
+
+#### Scenario: Listing size changed
+
+- **WHEN** a run fetched the listing and a held file's record says 100 bytes but the listing says 120
+- **THEN** it's reported `bad` with reason `changed`, nothing is downloaded, and the run exits 2 at
+  the end
+
+### Requirement: Missing file with an orphan record
+
+A record with no file beside it SHALL NOT count as held. The file SHALL be treated as missing, and
+its record replaced when the file is next stored.
+
+#### Scenario: File deleted, record left
+
+- **WHEN** a record exists at its path but its file doesn't
+- **THEN** the file is reported `missing` by `--check`, and a download run fetches it
