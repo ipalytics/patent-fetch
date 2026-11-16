@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, readdir } from "node:fs/promises";
+import { access, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { fakeOdp, listingFile, listingPage, tempDir } from "./helpers.mjs";
+import { fakeOdp, listingFile, listingPage, put, tempDir } from "./helpers.mjs";
 import { zipBytes } from "./zips.mjs";
 
 const CHILD = join(import.meta.dirname, "fixtures", "download-child.mjs");
 const PATH = "PTGRXML/2024/ipg240102.zip";
+const NEXT = "PTGRXML/2024/ipg240109.zip";
+const LEDGER_OFF = "ledger off; per-file download quota is not tracked\n";
+const FINISHING = "finishing ipg240102.zip, then stopping; Ctrl-C again aborts them\n";
 
 /** @param {string} path */
 const exists = (path) =>
@@ -19,56 +22,237 @@ const exists = (path) =>
     () => false,
   );
 
-describe("download: signals", () => {
-  test("SIGINT mid-download with the ledger off deletes the .part and exits 2", async (t) => {
-    const zip = await zipBytes({ entries: [{ name: "a.xml", data: "<xml>".repeat(400) }] });
-    const odp = await fakeOdp(({ apiBase, signedBase }) => ({
-      api: {
-        "/api/v1/datasets/products/PTGRXML": {
-          json: listingPage({
-            product: "PTGRXML",
-            files: [listingFile({ apiBase, path: PATH, fileSize: zip.length })],
-          }),
-        },
-        [`/api/v1/datasets/products/files/${PATH}`]: {
-          status: 302,
-          headers: { location: `${signedBase}/s/${PATH}` },
-        },
+/**
+ * A fake ODP listing ipg240102.zip and ipg240109.zip. The first file's body is `first`.
+ *
+ * @param {{ zip: Buffer, first: import("./helpers.mjs").FakeResponse }} opts
+ */
+const twoFiles = ({ zip, first }) =>
+  fakeOdp(({ apiBase, signedBase }) => ({
+    api: {
+      "/api/v1/datasets/products/PTGRXML": {
+        json: listingPage({
+          product: "PTGRXML",
+          files: [PATH, NEXT].map((path) => listingFile({ apiBase, path, fileSize: zip.length })),
+        }),
       },
-      signed: { [`/s/${PATH}`]: { body: zip.subarray(0, 100), hang: true } },
-    }));
-    t.after(odp.close);
-    const storeDir = await tempDir();
-    const part = join(storeDir, ".staging", "ipg240102.zip.part");
+      ...Object.fromEntries(
+        [PATH, NEXT].map((path) => [
+          `/api/v1/datasets/products/files/${path}`,
+          { status: 302, headers: { location: `${signedBase}/s/${path}` } },
+        ]),
+      ),
+    },
+    signed: { [`/s/${PATH}`]: first, [`/s/${NEXT}`]: { body: zip } },
+  }));
 
-    const child = spawn(process.execPath, [CHILD, storeDir, odp.apiBase], {
-      stdio: ["ignore", "pipe", "pipe"],
+/**
+ * Start a download run of both files, with the ledger off unless `ledgerDir` is given.
+ *
+ * @param {{ storeDir: string, apiBase: string, ledgerDir?: string }} opts
+ */
+const startChild = ({ storeDir, apiBase, ledgerDir }) => {
+  const args = [CHILD, storeDir, apiBase, "2024-01-09", ...(ledgerDir ? [ledgerDir] : [])];
+  const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+  const out = { stdout: "", stderr: "" };
+  child.stdout.on("data", (d) => {
+    out.stdout += d;
+  });
+  child.stderr.on("data", (d) => {
+    out.stderr += d;
+  });
+
+  return { child, out, exited: once(child, "exit") };
+};
+
+/**
+ * Wait until `check` passes. The listing waits 1 s between its two pages, so allow a few seconds.
+ *
+ * @param {() => boolean | Promise<boolean>} check
+ */
+const waitFor = async (check) => {
+  for (let i = 0; i < 200 && !(await check()); i++) {
+    await delay(25);
+  }
+  assert.equal(await check(), true);
+};
+
+/** @param {string} stdout */
+const states = (stdout) =>
+  stdout
+    .trimEnd()
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => {
+      const { file, state } = JSON.parse(l);
+      return [file, state];
     });
-    let stderr = "";
-    child.stderr.on("data", (d) => {
-      stderr += d;
-    });
-    let stdout = "";
-    child.stdout.on("data", (d) => {
-      stdout += d;
-    });
-    const exited = once(child, "exit");
-    // The listing waits 1 s between its two pages, so allow a few seconds for the download to start.
-    for (let i = 0; i < 200 && !(await exists(part)); i++) {
-      await delay(25);
-    }
-    assert.equal(await exists(part), true);
+
+/**
+ * @param {import("./helpers.mjs").FakeRequest[]} requests
+ * @returns {string[]} the API file paths requested
+ */
+const fileRequests = (requests) =>
+  requests
+    .filter((r) => r.server === "api" && r.url.includes("/products/files/"))
+    .map((r) => r.url.split("/products/files/")[1] ?? "");
+
+/** @returns {Promise<{ zip: Buffer, storeDir: string, part: string }>} */
+const setup = async () => {
+  const zip = await zipBytes({ entries: [{ name: "a.xml", data: "<xml>".repeat(400) }] });
+  const storeDir = await tempDir();
+
+  return { zip, storeDir, part: join(storeDir, ".staging", "ipg240102.zip.part") };
+};
+
+/** A body that sends its first 100 bytes, then the rest when `release` is called. */
+const held = (/** @type {Buffer} */ zip) => {
+  /** @type {(rest: Buffer) => void} */
+  let resolve = () => {};
+  const release = new Promise((r) => {
+    resolve = r;
+  });
+
+  return {
+    response: { body: zip.subarray(0, 100), release },
+    release: () => resolve(zip.subarray(100)),
+  };
+};
+
+describe("download: graceful stop on the first SIGINT", () => {
+  test("Ctrl-C mid-download finishes the file, sends nothing for the next, and exits 2", async (t) => {
+    const { zip, storeDir, part } = await setup();
+    const body = held(zip);
+    const odp = await twoFiles({ zip, first: body.response });
+    t.after(odp.close);
+    const { child, out, exited } = startChild({ storeDir, apiBase: odp.apiBase });
+    await waitFor(() => exists(part));
 
     child.kill("SIGINT");
+    await waitFor(() => out.stderr.includes(FINISHING));
+    body.release();
     const [code] = await exited;
 
     assert.equal(code, 2);
     assert.equal(
-      stderr,
-      "ledger off; per-file download quota is not tracked\ninterrupted by SIGINT; stopped the run\n",
+      out.stderr,
+      `${LEDGER_OFF}${FINISHING}stopped by SIGINT after finishing ipg240102.zip; run again to continue\n`,
     );
-    assert.equal(stdout, "");
+    assert.deepEqual(states(out.stdout), [["ipg240102.zip", "downloaded"]]);
+    assert.deepEqual(fileRequests(odp.requests), [PATH]);
+    assert.equal(await exists(join(storeDir, "uspto", "ptgrxml", "2024", "ipg240102.zip")), true);
+  });
+
+  test("with the ledger on, the finished file records ok, the lock is released, and it exits 2", async (t) => {
+    const { zip, storeDir, part } = await setup();
+    const ledgerDir = await tempDir();
+    const attempts = join(ledgerDir, "uspto", "default", "attempts.a.jsonl");
+    await put({ path: attempts, text: "" });
+    const body = held(zip);
+    const odp = await twoFiles({ zip, first: body.response });
+    t.after(odp.close);
+    const { child, out, exited } = startChild({ storeDir, apiBase: odp.apiBase, ledgerDir });
+    await waitFor(() => exists(part));
+
+    child.kill("SIGINT");
+    await waitFor(() => out.stderr.includes(FINISHING));
+    body.release();
+    const [code] = await exited;
+
+    assert.equal(code, 2);
+    assert.equal(
+      out.stderr,
+      `${FINISHING}stopped by SIGINT after finishing ipg240102.zip; run again to continue\n`,
+    );
+    const records = (await readFile(attempts, "utf8"))
+      .trimEnd()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.deepEqual(
+      records.map((r) => [r.type, r.result]),
+      [
+        ["reserve", undefined],
+        ["outcome", "ok"],
+      ],
+    );
+    assert.deepEqual(await readdir(join(ledgerDir, "uspto", "default")), ["attempts.a.jsonl"]);
+    assert.deepEqual(fileRequests(odp.requests), [PATH]);
+  });
+
+  test("Ctrl-C during the pacing wait sends nothing more and doesn't wait out the gap", async (t) => {
+    const { zip, storeDir } = await setup();
+    const odp = await twoFiles({ zip, first: { body: zip } });
+    t.after(odp.close);
+    const { child, out, exited } = startChild({ storeDir, apiBase: odp.apiBase });
+    await waitFor(() => out.stdout.includes('"downloaded"'));
+
+    const signaled = performance.now();
+    child.kill("SIGINT");
+    const [code] = await exited;
+
+    assert.equal(code, 2);
+    assert.ok(performance.now() - signaled < 3000, "exited before the 5 s gap ran out");
+    assert.equal(out.stderr, `${LEDGER_OFF}stopped by SIGINT; run again to continue\n`);
+    assert.deepEqual(fileRequests(odp.requests), [PATH]);
+  });
+
+  test("one keypress delivered twice finishes as for one SIGINT", async (t) => {
+    const { zip, storeDir, part } = await setup();
+    const body = held(zip);
+    const odp = await twoFiles({ zip, first: body.response });
+    t.after(odp.close);
+    const { child, out, exited } = startChild({ storeDir, apiBase: odp.apiBase });
+    await waitFor(() => exists(part));
+
+    child.kill("SIGINT");
+    await delay(100);
+    child.kill("SIGINT");
+    await delay(100);
+    body.release();
+    const [code] = await exited;
+
+    assert.equal(code, 2);
+    assert.equal(
+      out.stderr,
+      `${LEDGER_OFF}${FINISHING}stopped by SIGINT after finishing ipg240102.zip; run again to continue\n`,
+    );
+    assert.deepEqual(states(out.stdout), [["ipg240102.zip", "downloaded"]]);
+  });
+});
+
+describe("download: abort on a second SIGINT or on SIGTERM", () => {
+  test("two SIGINTs mid-download with the ledger off delete the .part and exit 2", async (t) => {
+    const { zip, storeDir, part } = await setup();
+    const odp = await twoFiles({ zip, first: { body: zip.subarray(0, 100), hang: true } });
+    t.after(odp.close);
+    const { child, out, exited } = startChild({ storeDir, apiBase: odp.apiBase });
+    await waitFor(() => exists(part));
+
+    child.kill("SIGINT");
+    await delay(1100);
+    child.kill("SIGINT");
+    const [code] = await exited;
+
+    assert.equal(code, 2);
+    assert.equal(out.stderr, `${LEDGER_OFF}${FINISHING}interrupted by SIGINT; stopped the run\n`);
+    assert.equal(out.stdout, "");
     assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
     assert.equal(await exists(join(storeDir, "uspto", "ptgrxml", "2024", "ipg240102.zip")), false);
+  });
+
+  test("SIGTERM mid-download aborts at once, deletes the .part, and exits 2", async (t) => {
+    const { zip, storeDir, part } = await setup();
+    const odp = await twoFiles({ zip, first: { body: zip.subarray(0, 100), hang: true } });
+    t.after(odp.close);
+    const { child, out, exited } = startChild({ storeDir, apiBase: odp.apiBase });
+    await waitFor(() => exists(part));
+
+    child.kill("SIGTERM");
+    const [code] = await exited;
+
+    assert.equal(code, 2);
+    assert.equal(out.stderr, `${LEDGER_OFF}interrupted by SIGTERM; stopped the run\n`);
+    assert.equal(out.stdout, "");
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
   });
 });

@@ -235,6 +235,7 @@ describe("cli: download", () => {
       "--store-dir",
       "--staging-dir",
       "--check",
+      "--stall-timeout",
       "--no-ledger",
       "--allow-repeat",
     ]) {
@@ -289,6 +290,27 @@ describe("cli: download", () => {
       { code, stdout, stderr },
       { code: 1, stdout: "", stderr: 'patent-fetch: --year: invalid year "24" (use YYYY)\n' },
     );
+  });
+
+  test("a bad --stall-timeout is a usage error naming the flag, before the key check", async () => {
+    const dir = await tempDir();
+    const results = [];
+    for (const value of ["0s", "10", "25h"]) {
+      results.push(
+        await cli("download", "--year", "2024", "--store-dir", dir, "--stall-timeout", value),
+      );
+    }
+
+    assert.deepEqual(results, [
+      { code: 1, stdout: "", stderr: "patent-fetch: --stall-timeout: must be more than 0\n" },
+      {
+        code: 1,
+        stdout: "",
+        stderr:
+          'patent-fetch: --stall-timeout: invalid duration "10" (use a number and s, m, or h)\n',
+      },
+      { code: 1, stdout: "", stderr: "patent-fetch: --stall-timeout: must be 24h or less\n" },
+    ]);
   });
 
   test("an unknown --source is a usage error", async () => {

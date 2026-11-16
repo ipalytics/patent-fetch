@@ -56,6 +56,9 @@ patent-fetch download --year 2024
 patent-fetch download --year 2024 --check          # report held, missing, bad; fetch nothing
 ```
 
+Press Ctrl-C once to stop: the file in flight finishes, and rerunning the same command picks up
+where it left off. See [Stopping and resuming a run](docs/downloads.md#stopping-and-resuming-a-run).
+
 [docs/downloads.md](docs/downloads.md) covers the store layout, file records, output and exit codes,
 and what to do about each refusal, stop, and bad file.
 

@@ -133,3 +133,22 @@ describe("checkFull", () => {
     });
   });
 });
+
+describe("checkFull: abort", () => {
+  test("an aborted signal ends it with the abort reason", async () => {
+    const path = await fileOf(await deflated());
+
+    await assert.rejects(checkFull({ path, signal: AbortSignal.abort() }), { name: "AbortError" });
+  });
+
+  test("an abort while inflating a large entry ends it with the abort reason", async () => {
+    const data = Buffer.alloc(64 * 1024 * 1024);
+    const path = await fileOf(await zipBytes({ entries: [{ name: "big.xml", data, method: 8 }] }));
+    const controller = new AbortController();
+
+    const check = checkFull({ path, signal: controller.signal });
+    setImmediate(() => controller.abort());
+
+    await assert.rejects(check, { name: "AbortError" });
+  });
+});

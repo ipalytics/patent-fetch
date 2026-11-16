@@ -243,6 +243,23 @@ describe("ledger: reserve, then count", () => {
       `${FILE}: refused; an earlier attempt at 2026-10-01T10:00:00.000Z ended "rejected"; check it, then pass --allow-repeat to try again`,
     );
   });
+
+  test("an earlier stalled attempt needs --allow-repeat", async () => {
+    const { ledger } = await setup({ files: { b: attempts({ n: 1, result: "stalled" }) } });
+    const r = await reserve({ ledger, file: FILE, path: PATH });
+    assert.deepEqual(
+      [r.action, r.action === "stop" && r.reason, r.action === "stop" && r.message],
+      [
+        "stop",
+        "needs-allow-repeat",
+        `${FILE}: refused; an earlier attempt at 2026-10-01T10:00:00.000Z ended "stalled"; check it, then pass --allow-repeat to try again`,
+      ],
+    );
+    assert.equal(
+      (await reserve({ ledger, file: FILE, path: PATH, allowRepeat: true })).action,
+      "send",
+    );
+  });
 });
 
 describe("ledger: HTTP 429", () => {

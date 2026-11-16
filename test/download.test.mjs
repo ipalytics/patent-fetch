@@ -8,6 +8,7 @@ import { download, summarize } from "../lib/actions/download.mjs";
 import { writeRecord } from "../lib/store/record.mjs";
 import {
   fakeOdp,
+  fakeSignals,
   fakeTime,
   jsonl,
   listingFile,
@@ -116,7 +117,9 @@ const odpFor = ({ listed = [], listing, api, signed = { body: ZIP } }) =>
  *   check?: boolean,
  *   ledgerDir?: string,
  *   allowRepeat?: boolean,
+ *   stallTimeout?: string,
  *   statfs?: () => Promise<{ bavail: number, bsize: number }>,
+ *   signals?: ReturnType<typeof fakeSignals>,
  * }} opts
  */
 const run = async ({
@@ -128,7 +131,9 @@ const run = async ({
   check,
   ledgerDir,
   allowRepeat,
+  stallTimeout,
   statfs = PLENTY,
+  signals,
 }) => {
   t.after(odp.close);
   /** @type {import("../lib/actions/download.mjs").FileResult[]} */
@@ -144,6 +149,7 @@ const run = async ({
     ledgerDir,
     host: ledgerDir ? "a" : undefined,
     allowRepeat,
+    stallTimeout,
     env,
     onResult: (r) => results.push(r),
     warn: (m) => warnings.push(m),
@@ -152,6 +158,7 @@ const run = async ({
     clock: time.now,
     now: () => NOW,
     statfs,
+    signals,
   }).catch((/** @type {Error} */ err) => ({ err }));
 
   return {
@@ -410,6 +417,89 @@ describe("download, ledger off", () => {
     assert.equal(r.requests.filter((q) => q.includes("ipg240109")).length, 0);
   });
 
+  test("a body that stops mid-transfer stalls: nothing stored, .part gone, run stopped", async (t) => {
+    const storeDir = await tempDir();
+    const odp = await odpFor({
+      listed: [{ path: G0102 }, { path: G0109 }],
+      signed: { body: ZIP.subarray(0, 100), hang: true },
+    });
+
+    const r = await run({ t, odp, storeDir, range: TWO_WEEKS, stallTimeout: "1s" });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.name, "StopError");
+    assert.equal(
+      r.outcome.err.message,
+      "ipg240102.zip: download stalled, with no data from the signed URL for 1s after 100 bytes; deleted the partial file and stopped the run; run again to try it again",
+    );
+    assert.deepEqual(r.results, []);
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+    assert.equal(await exists(join(storeDir, storeFile(G0102))), false);
+    assert.equal(r.requests.filter((q) => q.includes("ipg240109")).length, 0);
+  });
+
+  test("a Ctrl-C just before the first download sends nothing", async (t) => {
+    const storeDir = await tempDir();
+    const odp = await odpFor({ listed: [{ path: G0102 }] });
+    const signals = fakeSignals();
+
+    const r = await run({
+      t,
+      odp,
+      storeDir,
+      signals,
+      statfs: async () => {
+        signals.send("SIGINT");
+        return PLENTY();
+      },
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.message, "stopped by SIGINT; run again to continue");
+    assert.deepEqual(r.results, []);
+    assert.deepEqual(
+      r.requests.filter((q) => q.includes(FILES)),
+      [],
+    );
+  });
+
+  test("a Ctrl-C during the last file lets it finish, and stops saying nothing is left", async (t) => {
+    const storeDir = await tempDir();
+    /** @type {(rest: Buffer) => void} */
+    let release = () => {};
+    const odp = await odpFor({
+      listed: [{ path: G0102 }],
+      signed: {
+        body: ZIP.subarray(0, 100),
+        release: new Promise((resolve) => {
+          release = resolve;
+        }),
+      },
+    });
+    const signals = fakeSignals();
+    const part = join(storeDir, ".staging", "ipg240102.zip.part");
+
+    const pending = run({ t, odp, storeDir, signals });
+    while (!(await exists(part))) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    signals.send("SIGINT");
+    release(ZIP.subarray(100));
+    const r = await pending;
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.name, "StopError");
+    assert.equal(
+      r.outcome.err.message,
+      "stopped by SIGINT after finishing ipg240102.zip; nothing left in range",
+    );
+    assert.deepEqual(r.states, ["ipg240102.zip downloaded"]);
+    assert.deepEqual(r.warnings, [
+      "ledger off; per-file download quota is not tracked",
+      "finishing ipg240102.zip, then stopping; Ctrl-C again aborts them",
+    ]);
+  });
+
   test("a file that appears in the store during the download is kept, and the run stops", async (t) => {
     const storeDir = await tempDir();
     const target = join(storeDir, storeFile(G0102));
@@ -652,6 +742,46 @@ describe("download, ledger on", () => {
     assert.equal(r.requests.filter((q) => q.includes("ipg240109")).length, 0);
   });
 
+  test("a stall is recorded stalled and stops the run, naming --allow-repeat", async (t) => {
+    const storeDir = await tempDir();
+    const l = await ledger();
+    const odp = await odpFor({
+      listed: [{ path: G0102 }, { path: G0109 }],
+      signed: { body: ZIP.subarray(0, 100), hang: true },
+    });
+
+    const r = await run({
+      t,
+      odp,
+      storeDir,
+      ledgerDir: l.root,
+      range: TWO_WEEKS,
+      stallTimeout: "1s",
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(
+      r.outcome.err.message,
+      "ipg240102.zip: download stalled, with no data from the signed URL for 1s after 100 bytes; deleted the partial file and stopped the run; the attempt counts, so pass --allow-repeat to try it again",
+    );
+    const records = await l.records();
+    assert.deepEqual(
+      records.map((x) => x.result ?? x.type),
+      ["reserve", "stalled"],
+    );
+    assert.deepEqual(records[1]?.detail, {
+      apiStatus: 302,
+      url: `${odp.signedBase}/s/${G0102}`,
+      expires: "1",
+      status: 200,
+      leg: "signed",
+      bytes: 100,
+      stallMs: 1000,
+    });
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+    assert.equal(r.requests.filter((q) => q.includes("ipg240109")).length, 0);
+  });
+
   test("a listing 429 appends a block and stops with no retry", async (t) => {
     const storeDir = await tempDir();
     const l = await ledger();
@@ -665,7 +795,10 @@ describe("download, ledger on", () => {
 
     assert.ok("err" in r.outcome);
     assert.equal(r.outcome.err.message, "PTGRXML listing: HTTP 429; stopped the run with no retry");
-    assert.deepEqual(r.requests, [`api ${LISTING}`]);
+    assert.deepEqual(
+      r.requests.filter((q) => q.includes(FILES)),
+      [],
+    );
     const [block] = await l.records();
     assert.equal(block?.type, "block");
     assert.equal(block?.call, "listing");

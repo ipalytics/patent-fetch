@@ -12,6 +12,7 @@ describe("ledger records: validation", () => {
       reserveRec({ id: "r.1", at: AT }),
       outcomeRec({ id: "r.1", at: AT }),
       outcomeRec({ id: "r.1", at: AT, result: "quota-429" }),
+      outcomeRec({ id: "r.1", at: AT, result: "stalled" }),
       outcomeRec({ id: "r.1", at: AT, sent: false, result: "quota-cap" }),
       { v: 1, type: "block", id: "r.b1", at: AT, call: "listing", detail: { status: 429 } },
       { v: 1, type: "unblock", id: "r.u1", at: AT },

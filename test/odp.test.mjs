@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { access, readFile, writeFile } from "node:fs/promises";
+import { access, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { ListingQuotaError, download, fetchListing, uriProblem } from "../lib/odp.mjs";
 import { fakeOdp, fakeTime, listingFile, listingPage, tempDir } from "./helpers.mjs";
@@ -288,6 +289,7 @@ describe("download", () => {
    *   signed?: import("./helpers.mjs").FakeResponse,
    *   fileSize?: number,
    *   signal?: AbortSignal,
+   *   stallMs?: number,
    * }} opts
    */
   const fetchOne = async ({
@@ -299,6 +301,7 @@ describe("download", () => {
     signed = { body: ZIP, headers: { "content-type": "application/zip" } },
     fileSize = ZIP.length,
     signal,
+    stallMs,
   }) => {
     const odp = await fakeOdp(({ signedBase }) => ({
       api: { [FILE_PATH]: api(signedBase) },
@@ -313,6 +316,7 @@ describe("download", () => {
       partPath,
       fileSize,
       signal,
+      stallMs,
     });
 
     const text = JSON.stringify(outcome.detail);
@@ -503,6 +507,49 @@ describe("download", () => {
     assert.equal(odp.requests.length, 0);
   });
 
+  test("a stall on the API leg is stalled, and deletes the .part", async (t) => {
+    const { outcome, kept } = await fetchOne({
+      t,
+      api: () => ({ body: ZIP.subarray(0, 100), hang: true }),
+      stallMs: 200,
+    });
+
+    assert.deepEqual(outcome, {
+      result: "stalled",
+      detail: { apiStatus: 200, status: 200, leg: "api", bytes: 100, stallMs: 200 },
+    });
+    assert.equal(kept, false);
+  });
+
+  test("a stall mid-body on the signed URL is stalled, and deletes the .part", async (t) => {
+    const { odp, outcome, kept } = await fetchOne({
+      t,
+      signed: { body: ZIP.subarray(0, 100), hang: true },
+      stallMs: 200,
+    });
+
+    assert.deepEqual(outcome, {
+      result: "stalled",
+      detail: {
+        apiStatus: 302,
+        url: `${odp.signedBase}${SIGNED_PATH}`,
+        expires: "1700000000",
+        status: 200,
+        leg: "signed",
+        bytes: 100,
+        stallMs: 200,
+      },
+    });
+    assert.equal(kept, false);
+  });
+
+  test("a body with gaps shorter than the stall timeout completes", async (t) => {
+    const { outcome, kept } = await fetchOne({ t, signed: { body: ZIP, drip: 120 }, stallMs: 200 });
+
+    assert.equal(outcome.result, "ok");
+    assert.equal(kept, true);
+  });
+
   test("an abort mid-body deletes the .part and rejects", async (t) => {
     const odp = await fakeOdp(({ signedBase }) => ({
       api: { [FILE_PATH]: { status: 302, headers: { location: `${signedBase}${SIGNED_PATH}` } } },
@@ -526,6 +573,41 @@ describe("download", () => {
     controller.abort();
 
     await assert.rejects(pending);
+    assert.equal(await exists(partPath), false);
+  });
+
+  test("an abort during the zip test deletes the .part and rejects", async (t) => {
+    const data = Buffer.alloc(128 * 1024 * 1024);
+    const zip = await zipBytes({ entries: [{ name: "big.xml", data, method: 8 }] });
+    const odp = await fakeOdp(({ signedBase }) => ({
+      api: { [FILE_PATH]: { status: 302, headers: { location: `${signedBase}${SIGNED_PATH}` } } },
+      signed: { [SIGNED_PATH]: { body: zip } },
+    }));
+    t.after(odp.close);
+    const partPath = join(await tempDir(), "x.part");
+    const controller = new AbortController();
+    const pending = download({
+      uri: `${odp.apiBase}${FILE_PATH}`,
+      apiBase: odp.apiBase,
+      key: KEY,
+      partPath,
+      fileSize: zip.length,
+      signal: controller.signal,
+    });
+
+    const size = () =>
+      stat(partPath).then(
+        (s) => s.size,
+        () => 0,
+      );
+    while ((await size()) < zip.length) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    // Let the body finish, so the abort lands in the zip test, which takes longer than this.
+    await delay(30);
+    controller.abort();
+
+    await assert.rejects(pending, { name: "AbortError" });
     assert.equal(await exists(partPath), false);
   });
 });

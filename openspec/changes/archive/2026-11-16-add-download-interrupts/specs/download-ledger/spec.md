@@ -4,11 +4,10 @@
 
 ### Requirement: Interrupted downloads
 
-When the ledger is on and downloads are aborted by a second SIGINT or by SIGTERM, the runner SHALL,
-for each download in flight, abort the request, delete the partial file, and append an outcome with
-`sent: true` and result `aborted`. It SHALL then release the lock and exit with code 2. A first
-SIGINT is a graceful stop: downloads in flight finish and their outcomes are recorded as usual. A signal after the abort stage SHALL exit at once. An
-attempt left with no outcome counts and needs `--allow-repeat`, like any other unresolved attempt.
+When the ledger is on and a second SIGINT or a SIGTERM aborts downloads, the runner SHALL, for each
+one in flight, delete the partial file and append an outcome with `sent: true` and result
+`aborted`, then release the lock and exit 2. After one SIGINT, downloads finish and record as
+usual. A signal after the abort SHALL exit at once, leaving the attempt unresolved.
 
 #### Scenario: Interrupt mid-download
 

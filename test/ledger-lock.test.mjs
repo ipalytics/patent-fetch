@@ -56,7 +56,7 @@ const ledgerDir = async () => {
  */
 const startChild = async ({ root, mode }) => {
   const child = spawn(process.execPath, [CHILD, root, ...(mode ? [mode] : [])], {
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["pipe", "pipe", "pipe"],
   });
   let stderr = "";
   child.stderr.on("data", (d) => {
@@ -226,11 +226,55 @@ describe("ledger lock: runs", () => {
 });
 
 describe("ledger lock: signals", () => {
-  test("SIGINT mid-download records aborted, releases the lock, and exits 2", async () => {
+  test("one SIGINT lets the attempt finish, records ok, and releases the lock", async () => {
+    const { root, dir } = await ledgerDir();
+    const { child, exited, stderr } = await startChild({ root, mode: "finish" });
+
+    child.kill("SIGINT");
+    for (let i = 0; i < 200 && !stderr().includes("finishing"); i++) {
+      await delay(25);
+    }
+    child.stdin.end("go\n");
+    const [code] = await exited;
+
+    assert.equal(code, 0);
+    assert.equal(stderr(), "finishing ipg240102.zip, then stopping; Ctrl-C again aborts them\n");
+    assert.deepEqual(
+      (await recordsIn(dir)).map((r) => [r.type, r.result]),
+      [
+        ["reserve", undefined],
+        ["outcome", "ok"],
+      ],
+    );
+    assert.equal(await exists(lockPath({ dir, host: "a" })), false);
+  });
+
+  test("SIGTERM mid-download records aborted, releases the lock, and exits 2", async () => {
+    const { root, dir } = await ledgerDir();
+    const { child, exited, stderr } = await startChild({ root });
+
+    child.kill("SIGTERM");
+    const [code] = await exited;
+
+    assert.equal(code, 2);
+    assert.equal(stderr(), "interrupted by SIGTERM; recorded PTGRXML/ipg240102.zip as aborted\n");
+    assert.deepEqual(
+      (await recordsIn(dir)).map((r) => [r.type, r.result]),
+      [
+        ["reserve", undefined],
+        ["outcome", "aborted"],
+      ],
+    );
+    assert.equal(await exists(lockPath({ dir, host: "a" })), false);
+  });
+
+  test("two SIGINTs mid-download record aborted, release the lock, and exit 2", async () => {
     const { root, dir } = await ledgerDir();
     const { child, exited, stderr } = await startChild({ root });
     assert.equal(await exists(lockPath({ dir, host: "a" })), true);
 
+    child.kill("SIGINT");
+    await delay(1100);
     child.kill("SIGINT");
     const [code] = await exited;
 
@@ -256,6 +300,24 @@ describe("ledger lock: signals", () => {
     const [code, signal] = await exited;
 
     assert.deepEqual([code, signal], [null, "SIGTERM"]);
+    assert.deepEqual(
+      (await recordsIn(dir)).map((r) => r.type),
+      ["reserve"],
+    );
+  });
+
+  test("three Ctrl-Cs end the process by SIGINT before the abort's cleanup", async () => {
+    const { root, dir } = await ledgerDir();
+    const { child, exited } = await startChild({ root, mode: "ignore" });
+
+    child.kill("SIGINT");
+    await delay(1100);
+    child.kill("SIGINT");
+    await delay(1100);
+    child.kill("SIGINT");
+    const [code, signal] = await exited;
+
+    assert.deepEqual([code, signal], [null, "SIGINT"]);
     assert.deepEqual(
       (await recordsIn(dir)).map((r) => r.type),
       ["reserve"],

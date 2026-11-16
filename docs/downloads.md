@@ -103,7 +103,9 @@ times a file is fetched. See [ledger.md](ledger.md).
 | `refused`, `needs-allow-repeat` (stops the run)                          | An earlier attempt didn't end ok. Check `patent-fetch ledger status <product>/<file>`, then rerun with `--allow-repeat`.                                                                                                                                               |
 | HTTP 429 on a download (`quota-429`) or a listing, or `key-blocked`      | The run stops. ODP blocks the key until the weekly reset, Sunday 00:00 UTC. Wait, or run `patent-fetch ledger unblock` only if you know it was a burst. A download's 429 may also mean the file is at its cap: see [Downloading a capped file by hand] and [HTTP 429]. |
 | `download ended "html"`, `"rejected"`, or `"http-error"` (stops the run) | Nothing is stored and the `.part` is deleted. The attempt counts, so with the ledger on the next try needs `--allow-repeat`. Don't loop it: an HTML page may be a block page.                                                                                          |
-| Interrupted (Ctrl-C or SIGTERM)                                          | The `.part` is deleted and the run exits 2. With the ledger on, the attempt is recorded `aborted`, so the next try needs `--allow-repeat`.                                                                                                                             |
+| `finishing <file>, then stopping`, then `stopped by SIGINT`              | A graceful stop, from one Ctrl-C. The files it names finished and are stored. Rerun to continue. See [Stopping and resuming a run].                                                                                                                                    |
+| `interrupted by SIGINT` or `SIGTERM` (a second Ctrl-C, or `kill`)        | The download was aborted, its `.part` deleted, and the run exits 2. With the ledger on, the attempt is recorded `aborted`, so the next try needs `--allow-repeat`.                                                                                                     |
+| `download stalled` (stops the run)                                       | No data came for `--stall-timeout`, such as after the laptop slept or the network dropped. The `.part` is deleted. With the ledger on, the attempt is recorded `stalled`, so the next try needs `--allow-repeat`. See [Stopping and resuming a run].                   |
 | `bad`                                                                    | Left in place and never downloaded again automatically. Check `patent-fetch ledger status <product>/<file>` before deleting it, since a re-download spends quota. Reasons are below.                                                                                   |
 | `skipped`, `no-space`                                                    | Free up room in staging (and in the store, if it's on another filesystem), then rerun.                                                                                                                                                                                 |
 | `skipped`, `unlisted`                                                    | The catalog knows the file but ODP's listing doesn't. Nothing to do in the tool.                                                                                                                                                                                       |
@@ -111,6 +113,7 @@ times a file is fetched. See [ledger.md](ledger.md).
 | `not a regular file` or `can't read it` (stops the run)                  | Something other than a readable file sits at the store path. Fix it or move it aside, then rerun.                                                                                                                                                                      |
 
 [Downloading a capped file by hand]: #downloading-a-capped-file-by-hand
+[Stopping and resuming a run]: #stopping-and-resuming-a-run
 [HTTP 429]: ledger.md#http-429
 
 `bad` reasons:
@@ -122,6 +125,44 @@ times a file is fetched. See [ledger.md](ledger.md).
 | `zip-method` | An entry uses a compression method the checker doesn't support (only stored and deflate).                                                   |
 | `record`     | The record is unreadable, invalid, or for another file (its `path` differs).                                                                |
 | `changed`    | The listing's size or date differs from the record (checked only when the run fetched that listing). Decide by hand; nothing is downloaded. |
+
+## Stopping and resuming a run
+
+Press Ctrl-C once. That's the normal way to stop: the file in flight finishes and is stored, no new
+file starts, and the run exits 2. It prints `finishing <file>, then stopping; Ctrl-C again aborts
+them` at once, and `stopped by SIGINT after finishing <file>; run again to continue` at the end,
+or `nothing left in range` when that was the last file. Either way it exits 2, so a loop stops.
+
+| Stop                        | The file in flight                                                                      | Quota                                       | Next run                                                                                   |
+| --------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| One Ctrl-C                  | Finishes, with its checks and record.                                                   | Nothing extra.                              | Rerun.                                                                                     |
+| `kill -INT <pid>`           | The same as one Ctrl-C, from another shell.                                             | Nothing extra.                              | Rerun.                                                                                     |
+| Two Ctrl-Cs, over 1 s apart | Aborted, and its `.part` deleted. Recorded `aborted` with the ledger on.                | Its attempt counts, with nothing to show.   | With the ledger on, `--allow-repeat` for that file.                                        |
+| `kill <pid>` (SIGTERM)      | The same as two Ctrl-Cs.                                                                | Its attempt counts, with nothing to show.   | With the ledger on, `--allow-repeat` for that file.                                        |
+| Three Ctrl-Cs               | The process ends at once. The `.part` stays until that file's next download deletes it. | Its attempt counts, and is left unresolved. | With the ledger on, `--allow-repeat` for that file. The lock is taken over with a warning. |
+
+Ctrl-Cs less than 1 s apart count as one, since a wrapper such as `op run` can deliver one keypress
+twice. Use SIGTERM only when the run must end now, such as a shutdown.
+
+If the laptop sleeps or the network drops mid-download, the connection usually goes quiet instead of
+failing. After `--stall-timeout` (default `60s`, at most `24h`) with no data, the run gives up on that file: the
+`.part` is deleted, the run exits 2, and with the ledger on the attempt is recorded `stalled`. The
+attempt counts, so once the network is back, rerun with `--allow-repeat`. On a Mac the timer may
+not count time asleep, so it can run out up to a minute after waking.
+
+To keep a long run going, plug in, keep the lid open, and run one year at a time under
+`caffeinate`. `-i` stops idle sleep, and `-s` stops system sleep, but only on AC power. `|| break`
+ends the loop on any stop, including a Ctrl-C:
+
+```sh
+for year in 2021 2022 2023 2024; do
+  caffeinate -is patent-fetch download --year "$year" || break
+done
+```
+
+To resume, run the same command again. Held files are checked, not fetched, so it picks up at the
+first file that isn't done. `patent-fetch ledger status <product>/<file>` shows what happened to a
+file that stopped.
 
 ## Downloading a capped file by hand
 
