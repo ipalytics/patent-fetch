@@ -93,7 +93,9 @@ export const outcomeRec = ({ id, at, result = "ok", sent = true }) => ({
 
 /**
  * A scripted response from the fake ODP. `hang` sends the headers and `body`, then never ends;
- * `destroy` drops the connection with no response.
+ * `release` sends them, then waits for the promise and ends with what it resolves to; `destroy`
+ * drops the connection with no response. `drip` sends `body` in four pieces that many ms apart.
+ * `hang`, `release`, and `drip` send no `content-length`.
  *
  * @typedef {object} FakeResponse
  * @property {number} [status] default 200
@@ -102,6 +104,8 @@ export const outcomeRec = ({ id, at, result = "ok", sent = true }) => ({
  * @property {unknown} [json] sent as the body, with a JSON content type
  * @property {boolean} [chunked] send no `content-length`
  * @property {boolean} [hang]
+ * @property {Promise<string | Buffer>} [release]
+ * @property {number} [drip]
  * @property {boolean} [destroy]
  */
 
@@ -157,7 +161,7 @@ export const fakeOdp = async (script) => {
       const body = reply.json === undefined ? (reply.body ?? "") : JSON.stringify(reply.json);
       const headers = {
         ...(reply.json === undefined ? {} : { "content-type": "application/json" }),
-        ...(reply.hang || reply.chunked
+        ...(reply.hang || reply.release || reply.drip || reply.chunked
           ? {}
           : { "content-length": String(Buffer.byteLength(body)) }),
         ...reply.headers,
@@ -165,6 +169,26 @@ export const fakeOdp = async (script) => {
       res.writeHead(reply.status ?? 200, headers);
       if (reply.hang) {
         res.write(body);
+        return;
+      }
+      if (reply.drip) {
+        const bytes = Buffer.from(body);
+        const size = Math.ceil(bytes.length / 4);
+        const send = (/** @type {number} */ i) => {
+          if (i >= bytes.length) {
+            res.end();
+            return;
+          }
+
+          res.write(bytes.subarray(i, i + size));
+          setTimeout(() => send(i + size), reply.drip);
+        };
+        send(0);
+        return;
+      }
+      if (reply.release) {
+        res.write(body);
+        reply.release.then((rest) => res.end(rest));
         return;
       }
 

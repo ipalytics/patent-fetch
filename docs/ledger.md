@@ -56,7 +56,7 @@ on disk.
   rolling year and a calendar year, since ODP doesn't say which it uses.
 - **Counted.** A reservation counts when it's in the window and wasn't refused. A refused attempt
   (`sent: false`) sent nothing, so it doesn't count. Everything else does: successes, failures,
-  429s, aborted downloads, and reservations with no outcome.
+  429s, aborted and stalled downloads, and reservations with no outcome.
 - **Cap.** 15 counted attempts per file, below ODP's 20, to leave a margin.
 
 ## States
@@ -66,7 +66,7 @@ These are the words `ledger status` and refusal messages use.
 | State                | Meaning                                                                                                                                |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | **verified success** | An outcome with `sent: true` and result `ok`: the file downloaded and passed its checks.                                               |
-| **unresolved**       | A reservation with no outcome. The process died, or a second Ctrl-C exited at once. It counts, since a request may have gone.          |
+| **unresolved**       | A reservation with no outcome. The process died, or a third Ctrl-C exited at once. It counts, since a request may have gone.           |
 | **capped**           | The file has 15 counted attempts in the window. Further downloads are refused.                                                         |
 | **likely capped**    | The file got HTTP 429s in two different reset weeks within the window. A weekly reset didn't help, so it's probably at its yearly cap. |
 | **blocked**          | An HTTP 429 blocks the whole key until the next Sunday 00:00 UTC, ODP's documented reset, or until `ledger unblock`.                   |
@@ -88,7 +88,7 @@ once. The cap comes first, so a capped file always shows its manual link, even i
 unresolved attempt.
 
 `needs-allow-repeat` covers more than **unresolved**: an attempt that ended `http-error`, `html`,
-`rejected`, or `aborted` needs it too. It's there so a failing file isn't retried in a loop that
+`rejected`, `aborted`, or `stalled` needs it too. It's there so a failing file isn't retried in a loop that
 burns its quota.
 
 ### Manual link
@@ -133,15 +133,16 @@ Each host's file is JSON Lines: one record per line, appended and never rewritte
 
 Outcome results:
 
-| `sent`  | `result`         | Meaning                                                    |
-| ------- | ---------------- | ---------------------------------------------------------- |
-| `true`  | `ok`             | Verified success.                                          |
-| `true`  | `rejected`       | Downloaded, but failed the file checks.                    |
-| `true`  | `quota-429`      | HTTP 429. Blocks the key.                                  |
-| `true`  | `http-error`     | Another HTTP error, or the request failed.                 |
-| `true`  | `html`           | An HTML page came back instead of the file.                |
-| `true`  | `aborted`        | Stopped by SIGINT or SIGTERM; the partial file is deleted. |
-| `false` | a refusal reason | Refused; nothing was sent. See [Refusals](#refusals).      |
+| `sent`  | `result`         | Meaning                                                                               |
+| ------- | ---------------- | ------------------------------------------------------------------------------------- |
+| `true`  | `ok`             | Verified success.                                                                     |
+| `true`  | `rejected`       | Downloaded, but failed the file checks.                                               |
+| `true`  | `quota-429`      | HTTP 429. Blocks the key.                                                             |
+| `true`  | `http-error`     | Another HTTP error, or the request failed.                                            |
+| `true`  | `html`           | An HTML page came back instead of the file.                                           |
+| `true`  | `aborted`        | Aborted by a second Ctrl-C or SIGTERM; the partial file is deleted.                   |
+| `true`  | `stalled`        | No data for `--stall-timeout`; the partial file is deleted. `detail` names the `leg`. |
+| `false` | a refusal reason | Refused; nothing was sent. See [Refusals](#refusals).                                 |
 
 ### How the files are read
 
@@ -245,9 +246,10 @@ a time. A second run stops with exit 2 and names the holder, or with `--on-busy 
 `--wait-max` (default 30m). A lock whose process is gone from this machine is taken over with a
 warning. `ledger unlock` removes it by hand; use it only when no patent-fetch is running here.
 
-On the first Ctrl-C or SIGTERM, a run aborts the request, deletes the partial file, records
-`aborted`, releases the lock, and exits 2. A second one exits at once and leaves the attempt
-unresolved.
+On the first Ctrl-C, a run lets the download in flight finish and record its outcome, releases the
+lock, and exits 2. On a second Ctrl-C or a SIGTERM, it aborts the request, deletes the partial file,
+records `aborted`, releases the lock, and exits 2. A signal after that exits at once and leaves the
+attempt unresolved. See [downloads.md](downloads.md#stopping-and-resuming-a-run).
 
 ## More than one machine
 

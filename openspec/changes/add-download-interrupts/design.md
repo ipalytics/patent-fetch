@@ -48,7 +48,8 @@ _Alternative:_ SIGTERM graceful too. Rejected for the reason above.
 
 A Ctrl-C goes to the whole foreground process group. A wrapper in that group that also forwards
 signals can deliver one keypress twice, which would skip the graceful stage. Downloads run under
-`op run`, which may do this (task 1.1 checks and records the answer here). So a SIGINT within 1 s
+`op run`, which does this: under `op run`, one Ctrl-C reached the child as two SIGINTs 0.4 ms
+apart (checked 2026-11-15). So a SIGINT within 1 s
 of the last one counts as the same one. A real second press comes later than that. SIGTERM isn't
 coalesced. The code carries a comment saying why, naming `op run`, so the rule isn't removed as
 needless.

@@ -232,6 +232,7 @@ Options:
       "store-dir": { type: "string" },
       "staging-dir": { type: "string" },
       check: { type: "boolean" },
+      "stall-timeout": { type: "string", default: "60s" },
       ...LEDGER_OPTIONS,
       "no-ledger": { type: "boolean" },
       "allow-repeat": { type: "boolean" },
@@ -264,6 +265,8 @@ Store:
                               (default: <store-dir>/.staging)
   --check                     Report each file as held, adoptable, missing, bad, or skipped,
                               with no downloads and no writes; exits 0 only when all are held
+  --stall-timeout <time>      Give up on a download that gets no data for this long, such as
+                              90s or 2m, and stop the run (default: 60s)
 
 Ledger:
   --ledger-dir <path>         Ledger directory (default: $PATENT_FETCH_LEDGER_DIR); off when
@@ -294,6 +297,7 @@ Ledger:
           stagingDir: str(values["staging-dir"]),
           source: str(values.source),
           check: values.check === true,
+          stallTimeout: str(values["stall-timeout"]),
           ledgerDir: str(values["ledger-dir"]),
           noLedger: values["no-ledger"] === true,
           keyLabel: str(values["key-label"]),

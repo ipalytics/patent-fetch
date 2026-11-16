@@ -288,6 +288,7 @@ describe("download", () => {
    *   signed?: import("./helpers.mjs").FakeResponse,
    *   fileSize?: number,
    *   signal?: AbortSignal,
+   *   stallMs?: number,
    * }} opts
    */
   const fetchOne = async ({
@@ -299,6 +300,7 @@ describe("download", () => {
     signed = { body: ZIP, headers: { "content-type": "application/zip" } },
     fileSize = ZIP.length,
     signal,
+    stallMs,
   }) => {
     const odp = await fakeOdp(({ signedBase }) => ({
       api: { [FILE_PATH]: api(signedBase) },
@@ -313,6 +315,7 @@ describe("download", () => {
       partPath,
       fileSize,
       signal,
+      stallMs,
     });
 
     const text = JSON.stringify(outcome.detail);
@@ -501,6 +504,49 @@ describe("download", () => {
       { name: "StopError" },
     );
     assert.equal(odp.requests.length, 0);
+  });
+
+  test("a stall on the API leg is stalled, and deletes the .part", async (t) => {
+    const { outcome, kept } = await fetchOne({
+      t,
+      api: () => ({ body: ZIP.subarray(0, 100), hang: true }),
+      stallMs: 200,
+    });
+
+    assert.deepEqual(outcome, {
+      result: "stalled",
+      detail: { apiStatus: 200, status: 200, leg: "api", bytes: 100, stallMs: 200 },
+    });
+    assert.equal(kept, false);
+  });
+
+  test("a stall mid-body on the signed URL is stalled, and deletes the .part", async (t) => {
+    const { odp, outcome, kept } = await fetchOne({
+      t,
+      signed: { body: ZIP.subarray(0, 100), hang: true },
+      stallMs: 200,
+    });
+
+    assert.deepEqual(outcome, {
+      result: "stalled",
+      detail: {
+        apiStatus: 302,
+        url: `${odp.signedBase}${SIGNED_PATH}`,
+        expires: "1700000000",
+        status: 200,
+        leg: "signed",
+        bytes: 100,
+        stallMs: 200,
+      },
+    });
+    assert.equal(kept, false);
+  });
+
+  test("a body with gaps shorter than the stall timeout completes", async (t) => {
+    const { outcome, kept } = await fetchOne({ t, signed: { body: ZIP, drip: 120 }, stallMs: 200 });
+
+    assert.equal(outcome.result, "ok");
+    assert.equal(kept, true);
   });
 
   test("an abort mid-body deletes the .part and rejects", async (t) => {
