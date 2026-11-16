@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { promisify } from "node:util";
 
-import { BIN, cliWith, tempDir } from "./helpers.mjs";
+import { writeRecord } from "../lib/store/record.mjs";
+import { BIN, cliWith, put, tempDir } from "./helpers.mjs";
+import { zipBytes } from "./zips.mjs";
 
 const run = promisify(execFile);
 
@@ -217,6 +220,148 @@ describe("cli: exit codes", () => {
     assert.equal(
       stderr,
       `patent-fetch: no ledger at ${join(dir, "uspto", "default")}; run \`patent-fetch ledger init\` to create one\n`,
+    );
+  });
+});
+
+describe("cli: download", () => {
+  test("download --help prints flags to stdout and exits 0", async () => {
+    const { code, stdout, stderr } = await cli("download", "--help");
+
+    assert.equal(code, 0);
+    assert.equal(stderr, "");
+    assert.match(stdout, /^Usage: patent-fetch download \[options\]/);
+    for (const flag of [
+      "--store-dir",
+      "--staging-dir",
+      "--check",
+      "--no-ledger",
+      "--allow-repeat",
+    ]) {
+      assert.match(stdout, new RegExp(`^ {2}${flag} `, "m"));
+    }
+  });
+
+  test("no store dir is a usage error, before anything else", async () => {
+    const { code, stdout, stderr } = await cliWith(
+      { USPTO_API_KEY: "k" },
+      "download",
+      "--year",
+      "2024",
+    );
+
+    assert.deepEqual(
+      { code, stdout, stderr },
+      {
+        code: 1,
+        stdout: "",
+        stderr: "patent-fetch: --store-dir: required (or set PATENT_FETCH_STORE_DIR)\n",
+      },
+    );
+  });
+
+  test("no API key is a usage error naming USPTO_API_KEY", async () => {
+    const dir = await tempDir();
+    const { code, stdout, stderr } = await cli("download", "--year", "2024", "--store-dir", dir);
+
+    assert.deepEqual(
+      { code, stdout, stderr },
+      {
+        code: 1,
+        stdout: "",
+        stderr: "patent-fetch: USPTO_API_KEY: not set; a download run needs the API key\n",
+      },
+    );
+  });
+
+  test("a bad range is a usage error naming the flag", async () => {
+    const dir = await tempDir();
+    const { code, stdout, stderr } = await cliWith(
+      { USPTO_API_KEY: "k" },
+      "download",
+      "--year",
+      "24",
+      "--store-dir",
+      dir,
+    );
+
+    assert.deepEqual(
+      { code, stdout, stderr },
+      { code: 1, stdout: "", stderr: 'patent-fetch: --year: invalid year "24" (use YYYY)\n' },
+    );
+  });
+
+  test("an unknown --source is a usage error", async () => {
+    const dir = await tempDir();
+    const { code, stderr } = await cli("download", "--check", "--store-dir", dir, "--source", "..");
+
+    assert.equal(code, 1);
+    assert.equal(stderr, 'patent-fetch: --source: unknown source ".." (known: uspto)\n');
+  });
+
+  test("--check on a fully recorded store prints held lines and exits 0, with no key", async () => {
+    const dir = await tempDir();
+    const zip = await zipBytes({ entries: [{ name: "a.xml", data: "<xml/>" }] });
+    for (const name of ["ipg240102.zip", "ipg240109.zip"]) {
+      const file = join(dir, "uspto", "ptgrxml", "2024", name);
+      await put({ path: file, text: "" });
+      await writeFile(file, zip);
+      await writeRecord({
+        path: `${file}.json`,
+        record: {
+          v: 1,
+          path: `PTGRXML/2024/${name}`,
+          filesize: zip.length,
+          sha256: "0".repeat(64),
+          lastmodified: "2024-01-02 00:15:04",
+          verifiedat: "2026-11-15T00:00:00.000Z",
+          arrived: "manual",
+        },
+      });
+    }
+
+    const { code, stdout, stderr } = await cliWith(
+      { PATENT_FETCH_STORE_DIR: dir },
+      "download",
+      "--check",
+      "--from",
+      "2024-01-02",
+      "--to",
+      "2024-01-09",
+    );
+
+    assert.deepEqual(
+      { code, stdout, stderr },
+      {
+        code: 0,
+        stdout:
+          '{"date":"2024-01-02","product":"PTGRXML","file":"ipg240102.zip","path":"uspto/ptgrxml/2024/ipg240102.zip","state":"held"}\n' +
+          '{"date":"2024-01-09","product":"PTGRXML","file":"ipg240109.zip","path":"uspto/ptgrxml/2024/ipg240109.zip","state":"held"}\n',
+        stderr: "patent-fetch: 2 held\n",
+      },
+    );
+  });
+
+  test("--check with a missing file and no key is a usage error, before any request", async () => {
+    const dir = await tempDir();
+    const { code, stdout, stderr } = await cli(
+      "download",
+      "--check",
+      "--store-dir",
+      dir,
+      "--from",
+      "2024-01-02",
+      "--to",
+      "2024-01-02",
+    );
+
+    assert.deepEqual(
+      { code, stdout, stderr },
+      {
+        code: 1,
+        stdout: "",
+        stderr: "patent-fetch: USPTO_API_KEY: not set; the PTGRXML listing needs the API key\n",
+      },
     );
   });
 });

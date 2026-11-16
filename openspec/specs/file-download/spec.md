@@ -1,4 +1,4 @@
-# Spec Delta
+# file-download Specification
 
 ## Purpose
 
@@ -6,7 +6,7 @@ The `download` command: which files a run covers, how it asks ODP for listings a
 within the API's limits, how a fetched file is checked, and how each file's result and the run's
 exit code are reported.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Files a run covers
 
@@ -90,8 +90,8 @@ A file in range that isn't in its product's fetched listing SHALL be reported `s
 
 ### Requirement: Download requests
 
-A download SHALL request the file's listing URI, which MUST sit under the API's file path, with the
-key and redirects not followed. A redirect to another host SHALL be fetched without the key. A
+A download SHALL request the file's listing URI, which MUST be the API's file URI for the file's
+catalog path, with the key and redirects not followed. A redirect to another host SHALL be fetched without the key. A
 redirect that stays on the API host SHALL stop the run with exit 2, sending nothing more.
 
 #### Scenario: Signed redirect
@@ -106,7 +106,8 @@ redirect that stays on the API host SHALL stop the run with exit 2, sending noth
 
 #### Scenario: Listing URI elsewhere
 
-- **WHEN** a file's listing URI isn't under the API's file path
+- **WHEN** a file's listing URI isn't under the API's file path, or names a path other than the
+  file's catalog path
 - **THEN** no request is sent for it and the run exits 2
 
 ### Requirement: Pacing
@@ -135,8 +136,8 @@ run SHALL go on and exit 2 at the end.
 ### Requirement: Checks on a fetched file
 
 A fetched file SHALL be stored only if it isn't HTML (by `Content-Type` or body), starts with a zip
-signature, matches both `Content-Length` and the listing's `fileSize` in bytes, and passes the full
-zip test. Otherwise its `.part` SHALL be deleted and the run SHALL stop with exit 2.
+signature, matches the listing's `fileSize` in bytes (and `Content-Length`, when the response sends
+one), and passes the full zip test. Otherwise its `.part` SHALL be deleted and the run SHALL stop with exit 2.
 
 #### Scenario: Passes
 
@@ -197,7 +198,8 @@ summary of counts by state SHALL go to stderr.
 
 A run SHALL exit 0 only when every file in range is `held`, `adopted`, or `downloaded`. A file that
 is `bad`, `refused`, or `skipped` SHALL let the run continue and make it exit 2 at the end. A stop
-SHALL exit 2 at once, leaving later files without a line.
+SHALL exit 2 at once, leaving later files without a line. A ledger refusal that stops the run
+still gets its `refused` line; a failed download gets none, and its stop message names the file.
 
 #### Scenario: All done
 

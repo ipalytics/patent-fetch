@@ -44,6 +44,21 @@ like this:
 
 Run `patent-fetch list --help` for every flag.
 
+## `download`
+
+Downloads the files `list` prints for the same range into a store on disk, one at a time. Files
+already held are checked, not fetched. It needs `USPTO_API_KEY` and a store directory.
+
+```sh
+export USPTO_API_KEY=...
+export PATENT_FETCH_STORE_DIR=~/patents
+patent-fetch download --year 2024
+patent-fetch download --year 2024 --check          # report held, missing, bad; fetch nothing
+```
+
+[docs/downloads.md](docs/downloads.md) covers the store layout, file records, output and exit codes,
+and what to do about each refusal, stop, and bad file.
+
 ## The download ledger
 
 ODP allows 20 downloads per bulk file per API key per year, and doesn't report how many you've used.

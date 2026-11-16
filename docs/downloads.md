@@ -1,0 +1,149 @@
+# Downloads
+
+`patent-fetch download` fetches the files `patent-fetch list` prints for the same range into a store
+on disk, one at a time. A file already held is checked, never fetched again. Run
+`patent-fetch download --help` for every flag.
+
+```sh
+export USPTO_API_KEY=...
+export PATENT_FETCH_STORE_DIR=~/patents
+patent-fetch download --year 2024
+patent-fetch download --year 2024 --check     # report only: no downloads, no writes
+```
+
+## Where files go
+
+```
+<store-dir>/<source>/<product>/<year>/<file>        # all lowercase
+<store-dir>/uspto/ptgrxml/2024/ipg240102.zip
+<store-dir>/uspto/ptgrxml/2024/ipg240102.zip.json   # its record
+<store-dir>/.staging/ipg240102.zip.part             # while downloading
+```
+
+- `--store-dir` or `PATENT_FETCH_STORE_DIR` sets the store. The flag wins, and one is required.
+- `--staging-dir` sets where a download lands (default `<store-dir>/.staging`). The `.part` file is
+  moved into the store only after every check passes. A leftover `.part` is deleted before that
+  file's next download, which starts from zero.
+- `USPTO_API_KEY` is the API key. It's read from the environment only, sent only to the API host,
+  and never sent to the signed download URL or printed. `--check` needs it only when a file in range
+  has no record and so needs a listing.
+- `--source` (default `uspto`) is the path's first folder and picks the ledger's rules.
+
+Each file has a record, `<file>.json`, written after the file passes its checks:
+
+```json
+{
+  "v": 1,
+  "path": "PTGRXML/2024/ipg240102.zip",
+  "filesize": 91833211,
+  "sha256": "9f2c...e41a",
+  "lastmodified": "2024-01-02 00:15:04",
+  "verifiedat": "2026-11-02T09:16:41.503Z",
+  "arrived": "api"
+}
+```
+
+`path` keeps ODP's case and is what the manual link is built from. `filesize` and `lastmodified`
+come from ODP's listing. `arrived` is `api` for a download and `manual` for a file found in place
+(saved from the website, or copied in).
+
+## What "done" means
+
+A file is done when it has a record: it matched the listing's size and passed a full zip test (every
+entry inflated, CRC and size compared). Each run re-checks a held file's size and zip structure
+against its record with no request.
+
+A run prints one JSON line per file on stdout, as each resolves, and a summary on stderr:
+
+```json
+{
+  "date": "2024-01-02",
+  "product": "PTGRXML",
+  "file": "ipg240102.zip",
+  "path": "uspto/ptgrxml/2024/ipg240102.zip",
+  "state": "downloaded"
+}
+```
+
+`reason` is added when there is one.
+
+| State        | Meaning                                                                    |
+| ------------ | -------------------------------------------------------------------------- |
+| `held`       | In the store with a record, and intact.                                    |
+| `adopted`    | In the store with no record; checked against the listing and now recorded. |
+| `downloaded` | Fetched, checked, and stored.                                              |
+| `missing`    | Not in the store (`--check` only).                                         |
+| `adoptable`  | In the store with no record, and would be adopted (`--check` only).        |
+| `bad`        | Held, but failed a check. Left in place. See `reason` below.               |
+| `refused`    | The ledger refused the download. See `reason` below.                       |
+| `skipped`    | Not attempted: `no-space` or `unlisted`.                                   |
+
+The run exits 0 only when every file is `held`, `adopted`, or `downloaded` (only `held` with
+`--check`). A `bad`, `refused`, or `skipped` file lets the run continue and exits 2 at the end. A
+stop exits 2 at once, and later files get no line. Usage errors exit 1.
+
+How it treats ODP:
+
+- Requests are serial, and downloads start at least 5 s apart.
+- A product's listing is fetched once per run, and only when one of its files has no record. A
+  listing is not a download attempt.
+- Before reserving a download, it checks that staging (and the store, if on another filesystem) has
+  the file's size plus 256 MiB free.
+- Any download outcome other than success stops the run, since a bad body may be a block page.
+
+The ledger is optional and off by default (`--ledger-dir` or `PATENT_FETCH_LEDGER_DIR`). With it
+off, a run prints `ledger off; per-file download quota is not tracked`, and nothing limits how many
+times a file is fetched. See [ledger.md](ledger.md).
+
+## What you see, and what to do
+
+| You see                                                                  | What to do                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `refused`, `quota-cap` or `likely-capped`                                | The file is at its yearly cap. Download it by hand and save it at its store path; the next run adopts it. See [Downloading a capped file by hand].                                                                                                                     |
+| `refused`, `needs-allow-repeat` (stops the run)                          | An earlier attempt didn't end ok. Check `patent-fetch ledger status <product>/<file>`, then rerun with `--allow-repeat`.                                                                                                                                               |
+| HTTP 429 on a download (`quota-429`) or a listing, or `key-blocked`      | The run stops. ODP blocks the key until the weekly reset, Sunday 00:00 UTC. Wait, or run `patent-fetch ledger unblock` only if you know it was a burst. A download's 429 may also mean the file is at its cap: see [Downloading a capped file by hand] and [HTTP 429]. |
+| `download ended "html"`, `"rejected"`, or `"http-error"` (stops the run) | Nothing is stored and the `.part` is deleted. The attempt counts, so with the ledger on the next try needs `--allow-repeat`. Don't loop it: an HTML page may be a block page.                                                                                          |
+| Interrupted (Ctrl-C or SIGTERM)                                          | The `.part` is deleted and the run exits 2. With the ledger on, the attempt is recorded `aborted`, so the next try needs `--allow-repeat`.                                                                                                                             |
+| `bad`                                                                    | Left in place and never downloaded again automatically. Check `patent-fetch ledger status <product>/<file>` before deleting it, since a re-download spends quota. Reasons are below.                                                                                   |
+| `skipped`, `no-space`                                                    | Free up room in staging (and in the store, if it's on another filesystem), then rerun.                                                                                                                                                                                 |
+| `skipped`, `unlisted`                                                    | The catalog knows the file but ODP's listing doesn't. Nothing to do in the tool.                                                                                                                                                                                       |
+| `a file appeared at <path> during the download` (stops the run)          | Someone saved the file mid-run. It's kept and the download deleted. Rerun: it's adopted or flagged `bad` like any held file.                                                                                                                                           |
+| `not a regular file` or `can't read it` (stops the run)                  | Something other than a readable file sits at the store path. Fix it or move it aside, then rerun.                                                                                                                                                                      |
+
+[Downloading a capped file by hand]: #downloading-a-capped-file-by-hand
+[HTTP 429]: ledger.md#http-429
+
+`bad` reasons:
+
+| Reason       | Meaning                                                                                                                                     |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `size`       | The file's size differs from its record (or, with no record, from the listing).                                                             |
+| `zip`        | The zip is truncated or damaged, or failed the full test.                                                                                   |
+| `zip-method` | An entry uses a compression method the checker doesn't support (only stored and deflate).                                                   |
+| `record`     | The record is unreadable, invalid, or for another file (its `path` differs).                                                                |
+| `changed`    | The listing's size or date differs from the record (checked only when the run fetched that listing). Decide by hand; nothing is downloaded. |
+
+## Downloading a capped file by hand
+
+A file at its yearly cap can still be downloaded from the ODP website, which doesn't spend the API
+key's quota. The run then adopts it with no download.
+
+1. Find its link. With the ledger on, the `refused` message gives it. With it off, a download's
+   HTTP 429 stop gives it, and `patent-fetch list` prints it as `webUrl`. The website allows only
+   a few tries per file.
+2. Save it at its store path, the `path` in its output line under the store directory, such as
+   `<store-dir>/uspto/ptgrxml/2024/ipg240102.zip`. Keep the exact name, all lowercase. Don't write a
+   `.json` record; the run does that.
+3. Optionally, `download --check` reports it `adoptable`.
+4. Run `download`. It fetches the product's listing, checks the size and the full zip test, writes a
+   record with `arrived: "manual"`, and reports `adopted`. Nothing is added to the ledger.
+
+Adopting needs a listing call, so after an HTTP 429 it waits until the key's block lifts (the stop
+message gives the time). If the file is `bad` (a partial download, or the wrong file), replace it
+before running `download` again. With the ledger off, a missing file would be fetched from the API.
+
+## Getting to a full set
+
+Run `patent-fetch download --check` over the range until it exits 0. It reports each file as `held`,
+`adoptable`, `missing`, `bad`, or `skipped`, and sends no download and writes no record or staging
+file. Then a plain `download` fetches the `missing` files and adopts the `adoptable` ones.

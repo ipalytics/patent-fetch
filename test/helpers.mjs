@@ -1,6 +1,7 @@
 // Shared test helpers. Not a test file, so `node --test` doesn't run it on its own.
 
 import { execFile } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -89,3 +90,158 @@ export const outcomeRec = ({ id, at, result = "ok", sent = true }) => ({
   sent,
   result,
 });
+
+/**
+ * A scripted response from the fake ODP. `hang` sends the headers and `body`, then never ends;
+ * `destroy` drops the connection with no response.
+ *
+ * @typedef {object} FakeResponse
+ * @property {number} [status] default 200
+ * @property {Record<string, string>} [headers]
+ * @property {string | Buffer} [body]
+ * @property {unknown} [json] sent as the body, with a JSON content type
+ * @property {boolean} [chunked] send no `content-length`
+ * @property {boolean} [hang]
+ * @property {boolean} [destroy]
+ */
+
+/**
+ * One request the fake ODP received.
+ *
+ * @typedef {object} FakeRequest
+ * @property {"api" | "signed"} server
+ * @property {string} method
+ * @property {string} url path and query
+ * @property {import("node:http").IncomingHttpHeaders} headers
+ */
+
+/** @typedef {Record<string, FakeResponse | FakeResponse[]>} FakeRoutes keyed by path, no query */
+
+/**
+ * A fake ODP: an API server and a signed-URL server on different ports, so their `URL.host`
+ * differs. Each path's responses are used in order, and the last one repeats. An unscripted
+ * path gets a 404. Every request is recorded.
+ *
+ * @param {(bases: { apiBase: string, signedBase: string }) => {
+ *   api?: FakeRoutes,
+ *   signed?: FakeRoutes,
+ * }} script
+ */
+export const fakeOdp = async (script) => {
+  /** @type {FakeRequest[]} */
+  const requests = [];
+  /** @type {Record<"api" | "signed", FakeRoutes>} */
+  const routes = { api: {}, signed: {} };
+  /** @type {Map<string, number>} */
+  const used = new Map();
+
+  /** @param {"api" | "signed"} server */
+  const serve = (server) =>
+    createServer((req, res) => {
+      const url = req.url ?? "/";
+      const path = url.split("?")[0] ?? url;
+      requests.push({ server, method: req.method ?? "GET", url, headers: req.headers });
+
+      const scripted = routes[server][path];
+      const list = Array.isArray(scripted) ? scripted : scripted ? [scripted] : [];
+      const key = `${server} ${path}`;
+      const n = used.get(key) ?? 0;
+      used.set(key, n + 1);
+      const reply = list[Math.min(n, list.length - 1)] ?? { status: 404, body: "not scripted" };
+
+      if (reply.destroy) {
+        req.socket.destroy();
+        return;
+      }
+
+      const body = reply.json === undefined ? (reply.body ?? "") : JSON.stringify(reply.json);
+      const headers = {
+        ...(reply.json === undefined ? {} : { "content-type": "application/json" }),
+        ...(reply.hang || reply.chunked
+          ? {}
+          : { "content-length": String(Buffer.byteLength(body)) }),
+        ...reply.headers,
+      };
+      res.writeHead(reply.status ?? 200, headers);
+      if (reply.hang) {
+        res.write(body);
+        return;
+      }
+
+      res.end(body);
+    });
+
+  const api = serve("api");
+  const signed = serve("signed");
+  const listen = (/** @type {import("node:http").Server} */ server) =>
+    new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
+  await Promise.all([listen(api), listen(signed)]);
+
+  const base = (/** @type {import("node:http").Server} */ server) =>
+    `http://127.0.0.1:${/** @type {import("node:net").AddressInfo} */ (server.address()).port}`;
+  const apiBase = base(api);
+  const signedBase = base(signed);
+  const built = script({ apiBase, signedBase });
+  routes.api = built.api ?? {};
+  routes.signed = built.signed ?? {};
+
+  return {
+    apiBase,
+    signedBase,
+    requests,
+    close: async () => {
+      for (const server of [api, signed]) {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(() => resolve(undefined)));
+      }
+    },
+  };
+};
+
+/**
+ * A product listing page, shaped like ODP's.
+ *
+ * @param {{ product: string, files: object[] }} opts
+ */
+export const listingPage = ({ product, files }) => ({
+  count: 1,
+  bulkDataProductBag: [
+    { productIdentifier: product, productFileBag: { count: files.length, fileDataBag: files } },
+  ],
+});
+
+/**
+ * One listing entry, with the download URI under `apiBase`.
+ *
+ * @param {{ apiBase: string, path: string, fileSize: number | string, lastModified?: string }} opts
+ */
+export const listingFile = ({ apiBase, path, fileSize, lastModified = "2024-01-02 00:15:04" }) => ({
+  fileName: path.split("/").at(-1),
+  fileSize,
+  fileDataFromDate: "2024-01-02",
+  fileDataToDate: "2024-01-02",
+  fileTypeText: "Data",
+  fileDownloadURI: `${apiBase}/api/v1/datasets/products/files/${path}`,
+  fileReleaseDate: "2024-01-02",
+  fileLastModifiedDateTime: lastModified,
+});
+
+/**
+ * A fake clock and `sleep` for pacing tests: `sleep` advances the clock and records each wait.
+ */
+export const fakeTime = () => {
+  /** @type {number[]} */
+  const sleeps = [];
+  const time = {
+    ms: 0,
+    sleeps,
+    now: () => time.ms,
+    /** @param {number} ms */
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      time.ms += ms;
+    },
+  };
+
+  return time;
+};

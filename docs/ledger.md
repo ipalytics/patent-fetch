@@ -95,7 +95,8 @@ burns its quota.
 
 A capped or likely capped file's refusal, and its `ledger status` row, show its page on the ODP
 website, the same `webUrl` that `list` prints. Download it there in a browser. The website allows
-only a few tries per file, so use it sparingly.
+only a few tries per file, so use it sparingly. Save the file at its store path, and the next
+`download` adopts it; see [downloads.md](downloads.md#downloading-a-capped-file-by-hand).
 
 We don't think browser downloads count against the API key's quota. They work in a private window
 with no sign-in, so the website can track the IP address at most, not the key. So the ledger doesn't
