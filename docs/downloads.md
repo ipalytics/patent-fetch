@@ -118,7 +118,7 @@ times a file is fetched. See [ledger.md](ledger.md).
 | `size`       | The file's size differs from its record (or, with no record, from the listing).                                                             |
 | `zip`        | The zip is truncated or damaged, or failed the full test.                                                                                   |
 | `zip-method` | An entry uses a compression method the checker doesn't support (only stored and deflate).                                                   |
-| `record`     | The record is unreadable or invalid.                                                                                                        |
+| `record`     | The record is unreadable, invalid, or for another file (its `path` differs).                                                                |
 | `changed`    | The listing's size or date differs from the record (checked only when the run fetched that listing). Decide by hand; nothing is downloaded. |
 
 ## Downloading a capped file by hand

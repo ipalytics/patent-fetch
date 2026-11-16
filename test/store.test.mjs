@@ -220,6 +220,26 @@ describe("probe", () => {
     assert.equal(result.recordError, "invalid JSON");
   });
 
+  test("a record for another path is a record error", async () => {
+    const root = await tempDir();
+    const bytes = await zipBytes({ entries: [{ name: "a.txt", data: "hello" }] });
+
+    await mkdir(join(file(root), ".."), { recursive: true });
+    await writeFile(file(root), bytes);
+    await writeRecord({
+      path: `${file(root)}.json`,
+      record: { ...record(), path: "PTGRXML/2024/ipg240109.zip" },
+    });
+
+    assert.deepEqual(await probe({ root, source: "uspto", path }), {
+      present: true,
+      size: bytes.length,
+      record: null,
+      recordError: "record is for PTGRXML/2024/ipg240109.zip",
+      structure: { ok: true },
+    });
+  });
+
   test("unreadable record", async (t) => {
     const root = await tempDir();
     const recordFile = `${file(root)}.json`;

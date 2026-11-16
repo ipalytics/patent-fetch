@@ -97,9 +97,9 @@ download and nothing appended to the ledger.
 
 ### Requirement: Bad copies are flagged, never replaced
 
-A held file that fails its check, or whose record is unreadable, SHALL be left in place with its
-record. The run SHALL make no download for it, name the file and the reason on stderr, go on to
-other files, and exit 2 at the end.
+A held file that fails its check, or whose record is unreadable or names a different `path` than
+the file's listing path, SHALL be left in place with its record. The run SHALL make no download
+for it, name the file and the reason on stderr, go on to other files, and exit 2 at the end.
 
 #### Scenario: Truncated held file
 
@@ -111,6 +111,11 @@ other files, and exit 2 at the end.
 
 - **WHEN** a held file's `.json` record isn't valid JSON
 - **THEN** it's reported `bad` with reason `record`, and nothing is downloaded or rewritten
+
+#### Scenario: Record copied from another file
+
+- **WHEN** `ipg240102.zip`'s `.json` record says `path: "PTGRXML/2024/ipg240109.zip"`
+- **THEN** it's reported `bad` with reason `record`, and no listing or download request is made
 
 ### Requirement: Changed upstream
 

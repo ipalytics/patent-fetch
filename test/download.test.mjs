@@ -317,6 +317,22 @@ describe("download, ledger off", () => {
     assert.equal(await readFile(join(storeDir, `${storeFile(G0102)}.json`), "utf8"), "{nope");
   });
 
+  test("a record copied from another file is bad with reason record, with no request", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102 });
+    await hold({ storeDir, path: G0109 });
+    const copied = await readFile(join(storeDir, `${storeFile(G0109)}.json`), "utf8");
+    await writeFile(join(storeDir, `${storeFile(G0102)}.json`), copied);
+
+    const r = await run({ t, odp: await odpFor({}), storeDir, check: true });
+
+    assert.deepEqual(r.states, ["ipg240102.zip bad record"]);
+    assert.deepEqual(r.requests, []);
+    assert.deepEqual(r.warnings, [
+      "ipg240102.zip: bad (record): record is for PTGRXML/2024/ipg240109.zip; left in place",
+    ]);
+  });
+
   test("a file not in the listing is skipped as unlisted, and the run goes on", async (t) => {
     const storeDir = await tempDir();
     const r = await run({
