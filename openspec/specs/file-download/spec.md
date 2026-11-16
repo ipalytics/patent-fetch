@@ -170,8 +170,9 @@ to the signed URL) SHALL stop the run with exit 2. With the ledger on, a 429 is 
 
 The first SIGINT during a download run SHALL let every download in flight finish, with its checks,
 store move, and record, and SHALL start no new file. A listing call or pacing wait in progress
-SHALL end at once. The run then exits 2, with or without the ledger. stderr SHALL say at once which
-files are finishing and that another Ctrl-C aborts them.
+SHALL end at once. The run then exits 2, with or without the ledger, even when no file is left, so a
+loop over ranges stops too. stderr SHALL say at once which files are finishing and that another
+Ctrl-C aborts them.
 
 #### Scenario: Ctrl-C mid-download
 
@@ -188,6 +189,12 @@ files are finishing and that another Ctrl-C aborts them.
 
 - **WHEN** SIGINT arrives once mid-download with the ledger on and the download then succeeds
 - **THEN** the ledger records `ok` for it, the lock is released, and the exit code is 2
+
+#### Scenario: Ctrl-C on the last file
+
+- **WHEN** SIGINT arrives once while the last file in range is downloading
+- **THEN** it gets its `downloaded` line, stderr says nothing is left in range, and the exit code
+  is 2
 
 ### Requirement: Abort on a second SIGINT or on SIGTERM
 
@@ -223,7 +230,7 @@ any cleanup.
 ### Requirement: Stall timeout
 
 A download SHALL be abandoned when no response or body data arrives for `--stall-timeout` (default
-`60s`; takes `s`, `m`, or `h`, and must be more than 0) on either request. Its `.part` SHALL be
+`60s`; takes `s`, `m`, or `h`, and must be more than 0 and at most `24h`) on either request. Its `.part` SHALL be
 deleted and the run SHALL stop with exit 2, naming the file and the stall. With the ledger on, the
 outcome is `stalled`.
 
@@ -241,7 +248,7 @@ outcome is `stalled`.
 
 #### Scenario: Bad value
 
-- **WHEN** `--stall-timeout 0s` or `--stall-timeout 10` is passed
+- **WHEN** `--stall-timeout 0s`, `--stall-timeout 10`, or `--stall-timeout 25h` is passed
 - **THEN** stderr starts `patent-fetch: --stall-timeout:`, nothing is requested, and the exit code
   is 1
 

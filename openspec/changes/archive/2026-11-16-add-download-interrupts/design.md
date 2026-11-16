@@ -62,7 +62,8 @@ any wrapper may forward signals.
 The CLI's codes are 0, 1, and 2, and 2 means "stopped, not complete". A loop such as
 `patent-fetch download --year $y || break` then stops too. The message names the files that
 finished after the signal: `stopped by SIGINT after finishing ipg240102.zip; run again to
-continue`, with a comma-separated list when there are several.
+continue`, with a comma-separated list when there are several. A stop during the last file in range
+still exits 2, so the loop stops, and its message ends `nothing left in range` instead.
 
 _Alternative:_ 130, the shell convention for SIGINT. Rejected: outside the CLI's codes.
 
@@ -77,6 +78,8 @@ stallMs } }`. An `abort` still throws, as today. The `.part` is deleted on eithe
 Node timers run on a monotonic clock. On macOS that clock doesn't advance while the machine sleeps
 (`inferred`), so after a wake the timer fires within `stallMs` of waking, not at once. Either way,
 a dead connection doesn't hang the run.
+
+`--stall-timeout` is capped at 24h: Node fires a timer longer than about 24.8 days after 1 ms.
 
 _Alternative:_ `AbortSignal.timeout` on each `fetch`. Rejected: it caps the whole request, and a
 400 MB file at a slow but steady rate would fail.

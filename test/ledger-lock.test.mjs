@@ -226,7 +226,7 @@ describe("ledger lock: runs", () => {
 });
 
 describe("ledger lock: signals", () => {
-  test("one SIGINT lets the download finish, records ok, releases the lock, and exits 2", async () => {
+  test("one SIGINT lets the attempt finish, records ok, and releases the lock", async () => {
     const { root, dir } = await ledgerDir();
     const { child, exited, stderr } = await startChild({ root, mode: "finish" });
 
@@ -237,11 +237,8 @@ describe("ledger lock: signals", () => {
     child.stdin.end("go\n");
     const [code] = await exited;
 
-    assert.equal(code, 2);
-    assert.equal(
-      stderr(),
-      "finishing ipg240102.zip, then stopping; Ctrl-C again aborts them\nstopped by SIGINT after finishing ipg240102.zip; run again to continue\n",
-    );
+    assert.equal(code, 0);
+    assert.equal(stderr(), "finishing ipg240102.zip, then stopping; Ctrl-C again aborts them\n");
     assert.deepEqual(
       (await recordsIn(dir)).map((r) => [r.type, r.result]),
       [

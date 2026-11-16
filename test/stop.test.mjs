@@ -2,42 +2,11 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { StopError } from "../lib/errors.mjs";
-import { stopController, withStop } from "../lib/stop.mjs";
-
-/** A fake signal source: `send` delivers a signal, and `raised` records re-raises. */
-const fakeSource = () => {
-  /** @type {Map<string, Set<(signal: NodeJS.Signals) => void>>} */
-  const handlers = new Map();
-  /** @type {NodeJS.Signals[]} */
-  const raised = [];
-
-  return {
-    raised,
-    /** @param {NodeJS.Signals} signal */
-    count: (signal) => handlers.get(signal)?.size ?? 0,
-    /** @param {NodeJS.Signals} signal */
-    send: (signal) => {
-      for (const handler of handlers.get(signal) ?? []) {
-        handler(signal);
-      }
-    },
-    /** @type {import("../lib/stop.mjs").SignalSource["on"]} */
-    on: (signal, handler) => {
-      handlers.set(signal, (handlers.get(signal) ?? new Set()).add(handler));
-    },
-    /** @type {import("../lib/stop.mjs").SignalSource["off"]} */
-    off: (signal, handler) => {
-      handlers.get(signal)?.delete(handler);
-    },
-    /** @param {NodeJS.Signals} signal */
-    raise: (signal) => {
-      raised.push(signal);
-    },
-  };
-};
+import { stopController, stopMessage, withStop } from "../lib/stop.mjs";
+import { fakeSignals } from "./helpers.mjs";
 
 const setup = () => {
-  const source = fakeSource();
+  const source = fakeSignals();
   const time = { ms: 0 };
   /** @type {string[]} */
   const warnings = [];
@@ -165,53 +134,61 @@ describe("stopController: tracked downloads", () => {
 
     assert.deepEqual(await Promise.all([a, b]), ["done", "done"]);
     assert.deepEqual(warnings, ["finishing a.zip, b.zip, then stopping; Ctrl-C again aborts them"]);
-    assert.deepEqual(stop.finished(), ["a.zip", "b.zip"]);
   });
 
-  test("no message with nothing in flight, and a download done before the signal isn't finished after it", async () => {
-    const { source, warnings, stop } = setup();
-    await stop.track({ name: "a.zip", fn: async () => "done" });
+  test("no message with nothing in flight", () => {
+    const { source, warnings } = setup();
     source.send("SIGINT");
     assert.deepEqual(warnings, []);
-    assert.deepEqual(stop.finished(), []);
+  });
+});
+
+describe("stopController: stored downloads", () => {
+  test("only files stored after the first SIGINT are finished", () => {
+    const { source, stop } = setup();
+    stop.stored("a.zip");
+    source.send("SIGINT");
+    stop.stored("b.zip");
+    assert.deepEqual(stop.finished(), ["b.zip"]);
   });
 
-  test("a failed download isn't finished", async () => {
+  test("a download that resolves after the SIGINT isn't finished until it's stored", async () => {
     const { source, stop } = setup();
     source.send("SIGINT");
-    await assert.rejects(
-      stop.track({
-        name: "a.zip",
-        fn: async () => {
-          throw new Error("boom");
-        },
-      }),
-      { message: "boom" },
-    );
+    await stop.track({ name: "a.zip", fn: async () => "rejected" });
     assert.deepEqual(stop.finished(), []);
   });
 });
 
 describe("withStop", () => {
   test("returns fn's result with no signal, and removes the handlers", async () => {
-    const source = fakeSource();
+    const source = fakeSignals();
     assert.equal(await withStop({ warn: () => {}, source, fn: async () => "ok" }), "ok");
     assert.deepEqual([source.count("SIGINT"), source.count("SIGTERM")], [0, 0]);
   });
 
-  test("a graceful stop names the files finished after it", async () => {
-    const source = fakeSource();
+  test("returns fn's result when fn completes after a SIGINT", async () => {
+    const source = fakeSignals();
+    const result = await withStop({
+      warn: () => {},
+      source,
+      fn: async () => {
+        source.send("SIGINT");
+        return "ok";
+      },
+    });
+    assert.equal(result, "ok");
+  });
+
+  test("a graceful stop names the files stored after it", async () => {
+    const source = fakeSignals();
     await assert.rejects(
       withStop({
         warn: () => {},
         source,
         fn: async (stop) => {
-          await stop.track({
-            name: "a.zip",
-            fn: async () => {
-              source.send("SIGINT");
-            },
-          });
+          source.send("SIGINT");
+          stop.stored("a.zip");
           stop.stopping.throwIfAborted();
         },
       }),
@@ -222,15 +199,15 @@ describe("withStop", () => {
     );
   });
 
-  test("a graceful stop with nothing finished", async () => {
-    const source = fakeSource();
+  test("a graceful stop with nothing stored", async () => {
+    const source = fakeSignals();
     await assert.rejects(
       withStop({
         warn: () => {},
         source,
-        fn: async () => {
+        fn: async (stop) => {
           source.send("SIGINT");
-          return "ok";
+          stop.stopping.throwIfAborted();
         },
       }),
       { name: "StopError", message: "stopped by SIGINT; run again to continue" },
@@ -238,7 +215,7 @@ describe("withStop", () => {
   });
 
   test("an abort says interrupted", async () => {
-    const source = fakeSource();
+    const source = fakeSignals();
     await assert.rejects(
       withStop({
         warn: () => {},
@@ -252,8 +229,8 @@ describe("withStop", () => {
     );
   });
 
-  test("fn's own StopError wins", async () => {
-    const source = fakeSource();
+  test("fn's own StopError is thrown as it is", async () => {
+    const source = fakeSignals();
     await assert.rejects(
       withStop({
         warn: () => {},
@@ -264,6 +241,31 @@ describe("withStop", () => {
         },
       }),
       { name: "StopError", message: "a.zip: download ended" },
+    );
+  });
+
+  test("stopMessage says when nothing is left", () => {
+    const { source, stop } = setup();
+    source.send("SIGINT");
+    stop.stored("a.zip");
+    assert.equal(
+      stopMessage({ stop, left: false }),
+      "stopped by SIGINT after finishing a.zip; nothing left in range",
+    );
+  });
+
+  test("an unexpected error after a signal is thrown as it is, not as a stop", async () => {
+    const source = fakeSignals();
+    await assert.rejects(
+      withStop({
+        warn: () => {},
+        source,
+        fn: async () => {
+          source.send("SIGINT");
+          throw new Error("EACCES: permission denied");
+        },
+      }),
+      { name: "Error", message: "EACCES: permission denied" },
     );
   });
 });

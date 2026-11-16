@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, readdir } from "node:fs/promises";
+import { access, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { fakeOdp, listingFile, listingPage, tempDir } from "./helpers.mjs";
+import { fakeOdp, listingFile, listingPage, put, tempDir } from "./helpers.mjs";
 import { zipBytes } from "./zips.mjs";
 
 const CHILD = join(import.meta.dirname, "fixtures", "download-child.mjs");
@@ -47,14 +47,13 @@ const twoFiles = ({ zip, first }) =>
   }));
 
 /**
- * Start a ledger-off download run of both files.
+ * Start a download run of both files, with the ledger off unless `ledgerDir` is given.
  *
- * @param {{ storeDir: string, apiBase: string }} opts
+ * @param {{ storeDir: string, apiBase: string, ledgerDir?: string }} opts
  */
-const startChild = ({ storeDir, apiBase }) => {
-  const child = spawn(process.execPath, [CHILD, storeDir, apiBase, "2024-01-09"], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+const startChild = ({ storeDir, apiBase, ledgerDir }) => {
+  const args = [CHILD, storeDir, apiBase, "2024-01-09", ...(ledgerDir ? [ledgerDir] : [])];
+  const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
   const out = { stdout: "", stderr: "" };
   child.stdout.on("data", (d) => {
     out.stdout += d;
@@ -142,6 +141,42 @@ describe("download: graceful stop on the first SIGINT", () => {
     assert.deepEqual(states(out.stdout), [["ipg240102.zip", "downloaded"]]);
     assert.deepEqual(fileRequests(odp.requests), [PATH]);
     assert.equal(await exists(join(storeDir, "uspto", "ptgrxml", "2024", "ipg240102.zip")), true);
+  });
+
+  test("with the ledger on, the finished file records ok, the lock is released, and it exits 2", async (t) => {
+    const { zip, storeDir, part } = await setup();
+    const ledgerDir = await tempDir();
+    const attempts = join(ledgerDir, "uspto", "default", "attempts.a.jsonl");
+    await put({ path: attempts, text: "" });
+    const body = held(zip);
+    const odp = await twoFiles({ zip, first: body.response });
+    t.after(odp.close);
+    const { child, out, exited } = startChild({ storeDir, apiBase: odp.apiBase, ledgerDir });
+    await waitFor(() => exists(part));
+
+    child.kill("SIGINT");
+    await waitFor(() => out.stderr.includes(FINISHING));
+    body.release();
+    const [code] = await exited;
+
+    assert.equal(code, 2);
+    assert.equal(
+      out.stderr,
+      `${FINISHING}stopped by SIGINT after finishing ipg240102.zip; run again to continue\n`,
+    );
+    const records = (await readFile(attempts, "utf8"))
+      .trimEnd()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.deepEqual(
+      records.map((r) => [r.type, r.result]),
+      [
+        ["reserve", undefined],
+        ["outcome", "ok"],
+      ],
+    );
+    assert.deepEqual(await readdir(join(ledgerDir, "uspto", "default")), ["attempts.a.jsonl"]);
+    assert.deepEqual(fileRequests(odp.requests), [PATH]);
   });
 
   test("Ctrl-C during the pacing wait sends nothing more and doesn't wait out the gap", async (t) => {

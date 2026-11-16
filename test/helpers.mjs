@@ -269,3 +269,35 @@ export const fakeTime = () => {
 
   return time;
 };
+
+/** A fake signal source: `send` delivers a signal, and `raised` records re-raises. */
+export const fakeSignals = () => {
+  /** @type {Map<string, Set<(signal: NodeJS.Signals) => void>>} */
+  const handlers = new Map();
+  /** @type {NodeJS.Signals[]} */
+  const raised = [];
+
+  return {
+    raised,
+    /** @param {NodeJS.Signals} signal */
+    count: (signal) => handlers.get(signal)?.size ?? 0,
+    /** @param {NodeJS.Signals} signal */
+    send: (signal) => {
+      for (const handler of handlers.get(signal) ?? []) {
+        handler(signal);
+      }
+    },
+    /** @type {import("../lib/stop.mjs").SignalSource["on"]} */
+    on: (signal, handler) => {
+      handlers.set(signal, (handlers.get(signal) ?? new Set()).add(handler));
+    },
+    /** @type {import("../lib/stop.mjs").SignalSource["off"]} */
+    off: (signal, handler) => {
+      handlers.get(signal)?.delete(handler);
+    },
+    /** @param {NodeJS.Signals} signal */
+    raise: (signal) => {
+      raised.push(signal);
+    },
+  };
+};

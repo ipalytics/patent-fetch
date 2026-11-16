@@ -16,6 +16,7 @@ import { download, summarize } from "../lib/actions/download.mjs";
 import { list } from "../lib/actions/list.mjs";
 import { todayUtc } from "../lib/dates.mjs";
 import { StopError, UsageError } from "../lib/errors.mjs";
+import { STALL_MS } from "../lib/odp.mjs";
 
 /** @typedef {{ type: "string", default?: string } | { type: "boolean", default?: boolean }} Option */
 /** @typedef {Record<string, string | boolean | undefined>} Values */
@@ -232,7 +233,7 @@ Options:
       "store-dir": { type: "string" },
       "staging-dir": { type: "string" },
       check: { type: "boolean" },
-      "stall-timeout": { type: "string", default: "60s" },
+      "stall-timeout": { type: "string" },
       ...LEDGER_OPTIONS,
       "no-ledger": { type: "boolean" },
       "allow-repeat": { type: "boolean" },
@@ -266,7 +267,7 @@ Store:
   --check                     Report each file as held, adoptable, missing, bad, or skipped,
                               with no downloads and no writes; exits 0 only when all are held
   --stall-timeout <time>      Give up on a download that gets no data for this long, such as
-                              90s or 2m, and stop the run (default: 60s)
+                              90s or 2m, and stop the run; at most 24h (default: ${STALL_MS / 1000}s)
 
 Ledger:
   --ledger-dir <path>         Ledger directory (default: $PATENT_FETCH_LEDGER_DIR); off when

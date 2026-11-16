@@ -130,7 +130,8 @@ times a file is fetched. See [ledger.md](ledger.md).
 
 Press Ctrl-C once. That's the normal way to stop: the file in flight finishes and is stored, no new
 file starts, and the run exits 2. It prints `finishing <file>, then stopping; Ctrl-C again aborts
-them` at once, and `stopped by SIGINT after finishing <file>; run again to continue` at the end.
+them` at once, and `stopped by SIGINT after finishing <file>; run again to continue` at the end,
+or `nothing left in range` when that was the last file. Either way it exits 2, so a loop stops.
 
 | Stop                        | The file in flight                                                                      | Quota                                       | Next run                                                                                   |
 | --------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------ |
@@ -144,7 +145,7 @@ Ctrl-Cs less than 1 s apart count as one, since a wrapper such as `op run` can d
 twice. Use SIGTERM only when the run must end now, such as a shutdown.
 
 If the laptop sleeps or the network drops mid-download, the connection usually goes quiet instead of
-failing. After `--stall-timeout` (default `60s`) with no data, the run gives up on that file: the
+failing. After `--stall-timeout` (default `60s`, at most `24h`) with no data, the run gives up on that file: the
 `.part` is deleted, the run exits 2, and with the ledger on the attempt is recorded `stalled`. The
 attempt counts, so once the network is back, rerun with `--allow-repeat`. On a Mac the timer may
 not count time asleep, so it can run out up to a minute after waking.
