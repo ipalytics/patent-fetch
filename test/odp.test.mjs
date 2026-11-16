@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { access, readFile, writeFile } from "node:fs/promises";
+import { access, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { ListingQuotaError, download, fetchListing, uriProblem } from "../lib/odp.mjs";
 import { fakeOdp, fakeTime, listingFile, listingPage, tempDir } from "./helpers.mjs";
@@ -572,6 +573,41 @@ describe("download", () => {
     controller.abort();
 
     await assert.rejects(pending);
+    assert.equal(await exists(partPath), false);
+  });
+
+  test("an abort during the zip test deletes the .part and rejects", async (t) => {
+    const data = Buffer.alloc(128 * 1024 * 1024);
+    const zip = await zipBytes({ entries: [{ name: "big.xml", data, method: 8 }] });
+    const odp = await fakeOdp(({ signedBase }) => ({
+      api: { [FILE_PATH]: { status: 302, headers: { location: `${signedBase}${SIGNED_PATH}` } } },
+      signed: { [SIGNED_PATH]: { body: zip } },
+    }));
+    t.after(odp.close);
+    const partPath = join(await tempDir(), "x.part");
+    const controller = new AbortController();
+    const pending = download({
+      uri: `${odp.apiBase}${FILE_PATH}`,
+      apiBase: odp.apiBase,
+      key: KEY,
+      partPath,
+      fileSize: zip.length,
+      signal: controller.signal,
+    });
+
+    const size = () =>
+      stat(partPath).then(
+        (s) => s.size,
+        () => 0,
+      );
+    while ((await size()) < zip.length) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    // Let the body finish, so the abort lands in the zip test, which takes longer than this.
+    await delay(30);
+    controller.abort();
+
+    await assert.rejects(pending, { name: "AbortError" });
     assert.equal(await exists(partPath), false);
   });
 });
