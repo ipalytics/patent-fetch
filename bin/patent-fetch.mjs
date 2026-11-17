@@ -17,7 +17,7 @@ import { list } from "../lib/actions/list.mjs";
 import { todayUtc } from "../lib/dates.mjs";
 import { StopError, UsageError } from "../lib/errors.mjs";
 import { STALL_MS } from "../lib/odp.mjs";
-import { createReporter } from "../lib/progress.mjs";
+import { createReporter, formatLine, supportsColor } from "../lib/progress.mjs";
 
 /**
  * @typedef {{ type: "string", default?: string, short?: string }
@@ -50,7 +50,8 @@ import { createReporter } from "../lib/progress.mjs";
 const str = (value) => (typeof value === "string" ? value : undefined);
 
 /** @param {string} message */
-const warn = (message) => console.error(`patent-fetch: ${message}`);
+const warn = (message) =>
+  console.error(formatLine({ message, format: "yellow", color: supportsColor(process.stderr) }));
 
 /** Prompts on stderr, so stdout holds only results. `undefined` when there's no terminal. */
 const terminalPrompt = () => {
@@ -302,6 +303,7 @@ Output:
         out: process.stdout,
         err: process.stderr,
         level: values.quiet === true ? "quiet" : values.verbose === true ? "verbose" : "default",
+        color: { out: supportsColor(process.stdout), err: supportsColor(process.stderr) },
       });
       /** @type {import("../lib/actions/download.mjs").FileState[]} */
       const states = [];
@@ -468,7 +470,11 @@ if (import.meta.main) {
         "",
       );
       console.error(
-        `patent-fetch: ${stop || usage ? "" : "unexpected error: "}${message.split("\n")[0]}`,
+        formatLine({
+          message: `${stop || usage ? "" : "unexpected error: "}${message.split("\n")[0]}`,
+          format: "red",
+          color: supportsColor(process.stderr),
+        }),
       );
       process.exitCode = stop ? 2 : 1;
     });

@@ -318,3 +318,66 @@ describe("createReporter: live line", () => {
     assert.equal(h.err(), "");
   });
 });
+
+describe("createReporter: colors", () => {
+  const DIM = (/** @type {string} */ t) => `\x1b[2m${t}\x1b[22m`;
+  const paint = (
+    /** @type {string} */ open,
+    /** @type {string} */ close,
+    /** @type {string} */ t,
+  ) => `\x1b[${open}m${t}\x1b[${close}m`;
+
+  /** @param {{ out: boolean, err: boolean }} color */
+  const colored = (color) => {
+    /** @type {string[]} */
+    const outLog = [];
+    /** @type {string[]} */
+    const errLog = [];
+    const reporter = createReporter({
+      out: { write: (text) => outLog.push(text) },
+      err: { write: (text) => errLog.push(text) },
+      clock: () => 0,
+      color,
+    });
+
+    return { reporter, out: () => outLog.join(""), err: () => errLog.join("") };
+  };
+
+  test("stderr: a dim prefix, a yellow warning, a green download, a bold summary", () => {
+    const { reporter, err } = colored({ out: false, err: true });
+    reporter.warn("careful");
+    reporter.progress({ type: "listing-start", product: "PTGRXML" });
+    reporter.summary("1 bad");
+
+    assert.equal(
+      err(),
+      [
+        `${DIM("patent-fetch:")} ${paint("33", "39", "careful")}`,
+        `${DIM("patent-fetch:")} PTGRXML listing: fetching`,
+        `${DIM("patent-fetch:")} ${paint("1", "22", "1 bad in 0.0s")}`,
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("stdout: the state is colored, and the JSON text is otherwise unchanged", () => {
+    const { reporter, out, err } = colored({ out: true, err: false });
+    reporter.result({ file: "a.zip", state: "bad", reason: "zip" });
+    reporter.result({ file: "b.zip", state: "downloaded" });
+
+    assert.equal(
+      out(),
+      `{"file":"a.zip",${paint("31", "39", '"state":"bad"')},"reason":"zip"}\n` +
+        `{"file":"b.zip",${paint("32", "39", '"state":"downloaded"')}}\n`,
+    );
+    assert.equal(err(), "");
+  });
+
+  test("a stream with color off gets no escape codes", () => {
+    const { reporter, out, err } = colored({ out: false, err: false });
+    reporter.warn("careful");
+    reporter.result({ state: "bad" });
+
+    assert.equal(err() + out(), 'patent-fetch: careful\n{"state":"bad"}\n');
+  });
+});

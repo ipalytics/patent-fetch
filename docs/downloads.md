@@ -154,6 +154,11 @@ While a download is in flight:
 - **Not on a terminal** (such as `2> run.log`), a line is printed every 30 s per download instead:
   `ipg250107.zip: 412 MB of 1.21 GB (34%), 13.7 MB/s`. A download that ends sooner prints none.
 
+Output is colored on a terminal: warnings and waits yellow, errors red, a finished download green,
+the `state` on stdout by result, and the `patent-fetch:` prefix dim. It's plain in a pipe or file,
+and off with `NO_COLOR` set. `FORCE_COLOR=1` turns it on anywhere. Each stream is decided on its
+own, so `> out.jsonl` stays plain JSON while stderr is colored.
+
 `-q, --quiet` prints only warnings, errors, stop messages, and the summary, with no live line.
 `-v, --verbose` adds each listing page, each pacing wait, and each lock poll. Both together are a
 usage error.
