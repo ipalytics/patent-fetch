@@ -53,7 +53,8 @@ A file is done when it has a record: it matched the listing's size and passed a 
 entry inflated, CRC and size compared). Each run re-checks a held file's size and zip structure
 against its record with no request.
 
-A run prints one JSON line per file on stdout, as each resolves, and a summary on stderr:
+A run prints one JSON line per file on stdout, as each resolves, and progress and a summary on
+stderr (see [Progress](#progress)):
 
 ```json
 {
@@ -125,6 +126,45 @@ times a file is fetched. See [ledger.md](ledger.md).
 | `zip-method` | An entry uses a compression method the checker doesn't support (only stored and deflate).                                                   |
 | `record`     | The record is unreadable, invalid, or for another file (its `path` differs).                                                                |
 | `changed`    | The listing's size or date differs from the record (checked only when the run fetched that listing). Decide by hand; nothing is downloaded. |
+
+## Progress
+
+Progress goes to stderr, so stdout stays one JSON line per file. A run prints:
+
+```
+patent-fetch: 53 files in range, 2025-01-07 to 2025-12-30
+patent-fetch: PTGRXML listing: fetching
+patent-fetch: PTGRXML listing: 1312 files in 14 pages, 18s
+patent-fetch: ipg250107.zip: downloading 1.21 GB
+patent-fetch: ipg250107.zip: checking the zip
+patent-fetch: ipg250107.zip: downloaded 1.21 GB in 1m28s, 13.8 MB/s
+patent-fetch: 2 downloaded, 50 held in 4m12s
+```
+
+It also says when it waits on something other than its own pacing: a listing retry
+(`PTGRXML listing: HTTP 503; retrying in 5s`), and a busy ledger lock with `--on-busy wait`, once.
+Adopting a saved file prints `checking a saved file (1.21 GB)` first. The last line is the summary,
+which ends with the run's total time.
+
+While a download is in flight:
+
+- **On a terminal**, one live line is rewritten in place: `ipg250107.zip 34% 412 MB/1.21 GB 13.7
+  MB/s`. Warnings and results print on their own lines above it, and it's cleared before the
+  summary. Speed is the average since the first byte.
+- **Not on a terminal** (such as `2> run.log`), a line is printed every 30 s per download instead:
+  `ipg250107.zip: 412 MB of 1.21 GB (34%), 13.7 MB/s`. A download that ends sooner prints none.
+
+Progress updates as data arrives, so a download that goes quiet shows no change, and the live line
+keeps its last speed, until data resumes or `--stall-timeout` (60s by default) stops the run.
+
+Output is colored on a terminal: warnings and waits yellow, errors red, a finished download green,
+the `state` on stdout by result, and the `patent-fetch:` prefix dim. It's plain in a pipe or file,
+and off with `NO_COLOR` set. `FORCE_COLOR=1` turns it on for stderr anywhere, but stdout is colored
+only on a terminal, so `> out.jsonl` or `| jq` always gets plain JSON lines.
+
+`-q, --quiet` prints only warnings, errors, stop messages, and the summary, with no live line.
+`-v, --verbose` adds each listing page, each pacing wait, and each lock poll. Both together are a
+usage error.
 
 ## Stopping and resuming a run
 

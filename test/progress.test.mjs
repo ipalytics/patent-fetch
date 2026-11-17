@@ -1,0 +1,383 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+import { createReporter, formatBytes, formatDuration } from "../lib/progress.mjs";
+
+describe("formatBytes", () => {
+  test("uses decimal units with 3 significant digits", () => {
+    assert.equal(formatBytes(512), "512 B");
+    assert.equal(formatBytes(950_000), "950 kB");
+    assert.equal(formatBytes(412_300_000), "412 MB");
+    assert.equal(formatBytes(13_700_000), "13.7 MB");
+    assert.equal(formatBytes(1_210_000_000), "1.21 GB");
+  });
+
+  test("moves to the next unit at the boundaries", () => {
+    assert.equal(formatBytes(999), "999 B");
+    assert.equal(formatBytes(1000), "1.00 kB");
+    assert.equal(formatBytes(999_499), "999 kB");
+    assert.equal(formatBytes(999_500), "1.00 MB");
+    assert.equal(formatBytes(1_000_000_000), "1.00 GB");
+  });
+
+  test("keeps 3 significant digits when rounding reaches 10, 100, or 1000", () => {
+    assert.equal(formatBytes(9_996), "10.0 kB");
+    assert.equal(formatBytes(99_960), "100 kB");
+    assert.equal(formatBytes(999.7), "1.00 kB");
+    assert.equal(formatBytes(999_600), "1.00 MB");
+  });
+});
+
+describe("formatDuration", () => {
+  test("picks the form by size", () => {
+    assert.equal(formatDuration(4200), "4.2s");
+    assert.equal(formatDuration(18_000), "18s");
+    assert.equal(formatDuration(88_000), "1m28s");
+    assert.equal(formatDuration(252_000), "4m12s");
+    assert.equal(formatDuration(7_380_000), "2h03m");
+  });
+
+  test("rounds up across a boundary, and drops a zero part", () => {
+    assert.equal(formatDuration(9_960), "10s");
+    assert.equal(formatDuration(59_600), "1m");
+    assert.equal(formatDuration(1_800_000), "30m");
+    assert.equal(formatDuration(7_200_000), "2h");
+  });
+});
+
+/**
+ * A reporter on fake streams and a fake clock.
+ *
+ * @param {{ level?: "quiet" | "default" | "verbose", tty?: boolean, columns?: number }} [opts]
+ */
+const harness = ({ level, tty = false, columns } = {}) => {
+  const time = { ms: 0 };
+  /** @type {string[]} */
+  const outLog = [];
+  /** @type {string[]} */
+  const errLog = [];
+  const reporter = createReporter({
+    out: { write: (text) => outLog.push(text) },
+    err: { write: (text) => errLog.push(text), isTTY: tty, columns },
+    level,
+    clock: () => time.ms,
+  });
+
+  return { time, reporter, out: () => outLog.join(""), err: () => errLog.join("") };
+};
+
+/** @typedef {import("../lib/progress.mjs").ProgressEvent} ProgressEvent */
+
+/** @type {ProgressEvent[]} */
+const ALL = [
+  { type: "run-start", files: 53, from: "2025-01-07", to: "2025-12-30" },
+  { type: "listing-start", product: "PTGRXML" },
+  { type: "listing-page", product: "PTGRXML", offset: 200, files: 100 },
+  { type: "listing-retry", product: "PTGRXML", failure: "HTTP 503", waitMs: 5000 },
+  { type: "listing-done", product: "PTGRXML", files: 1312, pages: 14, ms: 18_000 },
+  { type: "gap", call: "download", ms: 4200 },
+  { type: "lock-busy", holder: "held by h pid 1", waitedMs: 0, waitMaxMs: 1_800_000 },
+  { type: "lock-busy", holder: "held by h pid 1", waitedMs: 120_000, waitMaxMs: 1_800_000 },
+  { type: "adopt-check", file: "ipg250107.zip", size: 1_210_000_000 },
+  { type: "download-start", file: "ipg250107.zip", size: 1_210_000_000 },
+  { type: "download-check", file: "ipg250107.zip" },
+  { type: "download-end", file: "ipg250107.zip" },
+  { type: "download-done", file: "ipg250107.zip", bytes: 1_210_000_000 },
+];
+
+describe("createReporter: levels", () => {
+  test("default prints each default line", () => {
+    const { reporter, err, time } = harness();
+    for (const event of ALL) {
+      // The transfer takes 88 s, from its start to its zip check.
+      if (event.type === "download-check") {
+        time.ms = 88_000;
+      }
+      reporter.progress(event);
+    }
+
+    assert.equal(
+      err(),
+      [
+        "patent-fetch: 53 files in range, 2025-01-07 to 2025-12-30",
+        "patent-fetch: PTGRXML listing: fetching",
+        "patent-fetch: PTGRXML listing: HTTP 503; retrying in 5.0s",
+        "patent-fetch: PTGRXML listing: 1312 files in 14 pages, 18s",
+        "patent-fetch: ledger is busy: held by h pid 1; waiting up to 30m",
+        "patent-fetch: ipg250107.zip: checking a saved file (1.21 GB)",
+        "patent-fetch: ipg250107.zip: downloading 1.21 GB",
+        "patent-fetch: ipg250107.zip: checking the zip",
+        "patent-fetch: ipg250107.zip: downloaded 1.21 GB in 1m28s, 13.8 MB/s",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("verbose adds pages, pacing waits, and later lock polls", () => {
+    const { reporter, err } = harness({ level: "verbose" });
+    for (const event of ALL) {
+      reporter.progress(event);
+    }
+
+    const lines = err().split("\n");
+    assert.ok(lines.includes("patent-fetch: PTGRXML listing: page at offset 200, 100 files"));
+    assert.ok(lines.includes("patent-fetch: waiting 4.2s before the next download"));
+    assert.ok(lines.includes("patent-fetch: ledger still busy after 2m of 30m"));
+    assert.equal(lines.length, 13);
+  });
+
+  test("quiet prints only warnings and the summary", () => {
+    const { reporter, err, time } = harness({ level: "quiet" });
+    for (const event of ALL) {
+      reporter.progress(event);
+    }
+    reporter.warn("careful");
+    time.ms = 252_000;
+    reporter.summary("2 downloaded, 50 held");
+
+    assert.equal(err(), "patent-fetch: careful\npatent-fetch: 2 downloaded, 50 held in 4m12s\n");
+  });
+
+  test("results go to stdout as JSON lines", () => {
+    const { reporter, out, err } = harness();
+    reporter.result({ file: "a.zip", state: "held" });
+
+    assert.equal(out(), '{"file":"a.zip","state":"held"}\n');
+    assert.equal(err(), "");
+  });
+});
+
+describe("createReporter: not a terminal", () => {
+  /**
+   * @param {{ reporter: import("../lib/progress.mjs").Reporter, time: { ms: number } }} h
+   * @param {{ file: string, size: number, seconds: number, every: number }} opts
+   */
+  const drive = ({ reporter, time }, { file, size, seconds, every }) => {
+    reporter.progress({ type: "download-start", file, size });
+    for (let t = every; t <= seconds; t += every) {
+      time.ms = t * 1000;
+      reporter.progress({
+        type: "download-bytes",
+        file,
+        bytes: (size * t) / seconds,
+        size,
+      });
+    }
+  };
+
+  test("a 70 s download gets lines at 30 s and 60 s", () => {
+    const h = harness();
+    drive(h, { file: "ipg250107.zip", size: 700_000_000, seconds: 70, every: 10 });
+
+    assert.equal(
+      h.err(),
+      [
+        "patent-fetch: ipg250107.zip: downloading 700 MB",
+        "patent-fetch: ipg250107.zip: 300 MB of 700 MB (42%), 10.0 MB/s",
+        "patent-fetch: ipg250107.zip: 600 MB of 700 MB (85%), 10.0 MB/s",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("a 10 s download gets no line between its start and finish", () => {
+    const h = harness();
+    drive(h, { file: "a.zip", size: 100_000_000, seconds: 10, every: 1 });
+    h.reporter.progress({ type: "download-check", file: "a.zip" });
+    h.time.ms = 30_000;
+    h.reporter.progress({ type: "download-done", file: "a.zip", bytes: 100_000_000 });
+
+    assert.equal(
+      h.err(),
+      [
+        "patent-fetch: a.zip: downloading 100 MB",
+        "patent-fetch: a.zip: checking the zip",
+        // The 20 s zip check after the transfer doesn't count toward the time or speed.
+        "patent-fetch: a.zip: downloaded 100 MB in 10s, 10.0 MB/s",
+        "",
+      ].join("\n"),
+    );
+  });
+});
+
+describe("createReporter: live line", () => {
+  const CLEAR = "\r\x1b[2K";
+
+  test("draws one line, throttled to every 250 ms", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    const first = h.err();
+    for (const [ms, bytes] of [
+      [100, 100],
+      [200, 200],
+      [300, 300],
+    ]) {
+      h.time.ms = ms ?? 0;
+      h.reporter.progress({ type: "download-bytes", file: "a.zip", bytes: bytes ?? 0, size: 1000 });
+    }
+
+    assert.equal(first, `patent-fetch: a.zip: downloading 1.00 kB\n${CLEAR}a.zip 0% 0 B/1.00 kB`);
+    // Drawn at 0 by the start, skipped at 100 and 200, drawn at 300 with the speed since 100.
+    assert.equal(h.err(), `${first}${CLEAR}a.zip 30% 300 B/1.00 kB 1.00 kB/s`);
+  });
+
+  test("a warning lands on its own line, and the live line is redrawn below it", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    h.reporter.warn("finishing a.zip, then stopping");
+
+    assert.equal(
+      h.err(),
+      [
+        "patent-fetch: a.zip: downloading 1.00 kB\n",
+        `${CLEAR}a.zip 0% 0 B/1.00 kB`,
+        `${CLEAR}patent-fetch: finishing a.zip, then stopping\n`,
+        `${CLEAR}a.zip 0% 0 B/1.00 kB`,
+      ].join(""),
+    );
+  });
+
+  test("two files in flight share one line, cut to the terminal width", () => {
+    const h = harness({ tty: true, columns: 40 });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    h.reporter.progress({ type: "download-start", file: "b.zip", size: 2000 });
+
+    const drawn = h.err().split(CLEAR).at(-1);
+    assert.equal(drawn, "a.zip 0% 0 B/1.00 kB · b.zip 0% 0 B/2.0");
+    assert.equal(drawn?.length, 39);
+  });
+
+  test("it is cleared when no download is left, and before the summary", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    h.reporter.progress({ type: "download-check", file: "a.zip" });
+    assert.equal(h.err().endsWith(`${CLEAR}patent-fetch: a.zip: checking the zip\n`), true);
+
+    h.reporter.progress({ type: "download-start", file: "b.zip", size: 1000 });
+    h.reporter.summary("1 bad");
+    assert.equal(h.err().endsWith(`${CLEAR}patent-fetch: 1 bad in 0.0s\n`), true);
+  });
+
+  test("a download that ends early leaves it, and later lines don't redraw it", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    h.reporter.progress({ type: "download-end", file: "a.zip" });
+    h.reporter.warn("a.zip: download ended with HTTP 500; stopped the run");
+
+    assert.equal(
+      h.err(),
+      [
+        "patent-fetch: a.zip: downloading 1.00 kB\n",
+        `${CLEAR}a.zip 0% 0 B/1.00 kB`,
+        CLEAR,
+        "patent-fetch: a.zip: download ended with HTTP 500; stopped the run\n",
+      ].join(""),
+    );
+  });
+
+  test("an early end keeps the other downloads on the line", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    h.reporter.progress({ type: "download-start", file: "b.zip", size: 1000 });
+    h.reporter.progress({ type: "download-end", file: "a.zip" });
+
+    assert.equal(h.err().split(CLEAR).at(-1), "b.zip 0% 0 B/1.00 kB");
+  });
+
+  test("close clears it with no summary, and is safe to call twice", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    h.reporter.close();
+    h.reporter.close();
+    h.reporter.warn("unexpected");
+
+    assert.equal(
+      h.err(),
+      [
+        "patent-fetch: a.zip: downloading 1.00 kB\n",
+        `${CLEAR}a.zip 0% 0 B/1.00 kB`,
+        CLEAR,
+        "patent-fetch: unexpected\n",
+      ].join(""),
+    );
+  });
+
+  test("a result on stdout clears and redraws it too", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    h.reporter.result({ file: "x" });
+
+    assert.equal(h.err().split(CLEAR).length, 4);
+    assert.equal(h.out(), '{"file":"x"}\n');
+  });
+
+  test("quiet draws no live line", () => {
+    const h = harness({ tty: true, level: "quiet" });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+
+    assert.equal(h.err(), "");
+  });
+});
+
+describe("createReporter: colors", () => {
+  const DIM = (/** @type {string} */ t) => `\x1b[2m${t}\x1b[22m`;
+  const paint = (
+    /** @type {string} */ open,
+    /** @type {string} */ close,
+    /** @type {string} */ t,
+  ) => `\x1b[${open}m${t}\x1b[${close}m`;
+
+  /** @param {{ out: boolean, err: boolean }} color */
+  const colored = (color) => {
+    /** @type {string[]} */
+    const outLog = [];
+    /** @type {string[]} */
+    const errLog = [];
+    const reporter = createReporter({
+      out: { write: (text) => outLog.push(text) },
+      err: { write: (text) => errLog.push(text) },
+      clock: () => 0,
+      color,
+    });
+
+    return { reporter, out: () => outLog.join(""), err: () => errLog.join("") };
+  };
+
+  test("stderr: a dim prefix, a yellow warning, a green download, a bold summary", () => {
+    const { reporter, err } = colored({ out: false, err: true });
+    reporter.warn("careful");
+    reporter.progress({ type: "listing-start", product: "PTGRXML" });
+    reporter.summary("1 bad");
+
+    assert.equal(
+      err(),
+      [
+        `${DIM("patent-fetch:")} ${paint("33", "39", "careful")}`,
+        `${DIM("patent-fetch:")} PTGRXML listing: fetching`,
+        `${DIM("patent-fetch:")} ${paint("1", "22", "1 bad in 0.0s")}`,
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("stdout: the state is colored, and the JSON text is otherwise unchanged", () => {
+    const { reporter, out, err } = colored({ out: true, err: false });
+    reporter.result({ file: "a.zip", state: "bad", reason: "zip" });
+    reporter.result({ file: "b.zip", state: "downloaded" });
+
+    assert.equal(
+      out(),
+      `{"file":"a.zip",${paint("31", "39", '"state":"bad"')},"reason":"zip"}\n` +
+        `{"file":"b.zip",${paint("32", "39", '"state":"downloaded"')}}\n`,
+    );
+    assert.equal(err(), "");
+  });
+
+  test("a stream with color off gets no escape codes", () => {
+    const { reporter, out, err } = colored({ out: false, err: false });
+    reporter.warn("careful");
+    reporter.result({ state: "bad" });
+
+    assert.equal(err() + out(), 'patent-fetch: careful\n{"state":"bad"}\n');
+  });
+});

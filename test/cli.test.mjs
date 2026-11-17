@@ -238,6 +238,8 @@ describe("cli: download", () => {
       "--stall-timeout",
       "--no-ledger",
       "--allow-repeat",
+      "-q, --quiet",
+      "-v, --verbose",
     ]) {
       assert.match(stdout, new RegExp(`^ {2}${flag} `, "m"));
     }
@@ -321,7 +323,8 @@ describe("cli: download", () => {
     assert.equal(stderr, 'patent-fetch: --source: unknown source ".." (known: uspto)\n');
   });
 
-  test("--check on a fully recorded store prints held lines and exits 0, with no key", async () => {
+  /** @returns {Promise<string>} a store holding two recorded files */
+  const heldStore = async () => {
     const dir = await tempDir();
     const zip = await zipBytes({ entries: [{ name: "a.xml", data: "<xml/>" }] });
     for (const name of ["ipg240102.zip", "ipg240109.zip"]) {
@@ -342,6 +345,12 @@ describe("cli: download", () => {
       });
     }
 
+    return dir;
+  };
+
+  test("--check on a fully recorded store prints held lines and exits 0, with no key", async () => {
+    const dir = await heldStore();
+
     const { code, stdout, stderr } = await cliWith(
       { PATENT_FETCH_STORE_DIR: dir },
       "download",
@@ -353,14 +362,76 @@ describe("cli: download", () => {
     );
 
     assert.deepEqual(
-      { code, stdout, stderr },
+      { code, stdout },
       {
         code: 0,
         stdout:
           '{"date":"2024-01-02","product":"PTGRXML","file":"ipg240102.zip","path":"uspto/ptgrxml/2024/ipg240102.zip","state":"held"}\n' +
           '{"date":"2024-01-09","product":"PTGRXML","file":"ipg240109.zip","path":"uspto/ptgrxml/2024/ipg240109.zip","state":"held"}\n',
-        stderr: "patent-fetch: 2 held\n",
       },
+    );
+    assert.match(
+      stderr,
+      /^patent-fetch: 2 files in range, 2024-01-02 to 2024-01-09\npatent-fetch: 2 held in \d+\.\ds\n$/,
+    );
+  });
+
+  test("--quiet leaves only the summary for an all-held run", async () => {
+    const dir = await heldStore();
+    const { code, stdout, stderr } = await cliWith(
+      { PATENT_FETCH_STORE_DIR: dir },
+      "download",
+      "--check",
+      "--quiet",
+      "--from",
+      "2024-01-02",
+      "--to",
+      "2024-01-09",
+    );
+
+    assert.equal(code, 0);
+    assert.equal(stdout.split("\n").length, 3);
+    assert.match(stderr, /^patent-fetch: 2 held in \d+\.\ds\n$/);
+  });
+
+  test("FORCE_COLOR colors stderr but leaves piped stdout plain JSON", async () => {
+    const dir = await heldStore();
+    const { code, stdout, stderr } = await cliWith(
+      { PATENT_FETCH_STORE_DIR: dir, FORCE_COLOR: "1" },
+      "download",
+      "--check",
+      "--from",
+      "2024-01-02",
+      "--to",
+      "2024-01-09",
+    );
+
+    assert.equal(code, 0);
+    assert.equal(stdout.includes("\x1b["), false);
+    assert.deepEqual(
+      stdout
+        .trimEnd()
+        .split("\n")
+        .map((l) => JSON.parse(l).state),
+      ["held", "held"],
+    );
+    assert.equal(stderr.includes("\x1b["), true);
+  });
+
+  test("--quiet and --verbose together are a usage error starting --quiet:", async () => {
+    const dir = await tempDir();
+    const { code, stdout, stderr } = await cli(
+      "download",
+      "--check",
+      "--store-dir",
+      dir,
+      "-q",
+      "-v",
+    );
+
+    assert.deepEqual(
+      { code, stdout, stderr },
+      { code: 1, stdout: "", stderr: "patent-fetch: --quiet: can't be used with --verbose\n" },
     );
   });
 
@@ -382,7 +453,9 @@ describe("cli: download", () => {
       {
         code: 1,
         stdout: "",
-        stderr: "patent-fetch: USPTO_API_KEY: not set; the PTGRXML listing needs the API key\n",
+        stderr:
+          "patent-fetch: 1 file in range, 2024-01-02 to 2024-01-02\n" +
+          "patent-fetch: USPTO_API_KEY: not set; the PTGRXML listing needs the API key\n",
       },
     );
   });

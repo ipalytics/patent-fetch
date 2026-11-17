@@ -95,6 +95,66 @@ describe("fetchListing", () => {
     assert.equal(odp.requests[0]?.headers["x-api-key"], KEY);
   });
 
+  test("reports each page, each wait, and the totals, with exact times", async (t) => {
+    const odp = await fakeOdp(({ apiBase }) => ({
+      api: {
+        [LISTING]: [
+          { json: listingPage({ product: "PTGRXML", files: files(apiBase, "a.zip", "b.zip") }) },
+          { json: listingPage({ product: "PTGRXML", files: files(apiBase, "c.zip") }) },
+          { json: listingPage({ product: "PTGRXML", files: files(apiBase, "d.zip") }) },
+          { json: listingPage({ product: "PTGRXML", files: [] }) },
+        ],
+      },
+    }));
+    t.after(odp.close);
+    /** @type {unknown[]} */
+    const events = [];
+
+    await fetchListing({
+      product: "PTGRXML",
+      apiBase: odp.apiBase,
+      key: KEY,
+      progress: (e) => events.push(e),
+      ...fakeTime(),
+    });
+
+    assert.deepEqual(events, [
+      { type: "listing-start", product: "PTGRXML" },
+      { type: "listing-page", product: "PTGRXML", offset: 0, files: 2 },
+      { type: "gap", call: "listing", ms: 1000 },
+      { type: "listing-page", product: "PTGRXML", offset: 100, files: 1 },
+      { type: "gap", call: "listing", ms: 1000 },
+      { type: "listing-page", product: "PTGRXML", offset: 200, files: 1 },
+      { type: "gap", call: "listing", ms: 1000 },
+      { type: "listing-done", product: "PTGRXML", files: 4, pages: 3, ms: 3000 },
+    ]);
+  });
+
+  test("reports a retry after a 503, with the failure and the wait", async (t) => {
+    const odp = await fakeOdp(() => ({
+      api: {
+        [LISTING]: [{ status: 503 }, { json: listingPage({ product: "PTGRXML", files: [] }) }],
+      },
+    }));
+    t.after(odp.close);
+    /** @type {unknown[]} */
+    const events = [];
+
+    await fetchListing({
+      product: "PTGRXML",
+      apiBase: odp.apiBase,
+      key: KEY,
+      progress: (e) => events.push(e),
+      ...fakeTime(),
+    });
+
+    assert.deepEqual(events, [
+      { type: "listing-start", product: "PTGRXML" },
+      { type: "listing-retry", product: "PTGRXML", failure: "HTTP 503", waitMs: 5000 },
+      { type: "listing-done", product: "PTGRXML", files: 0, pages: 0, ms: 5000 },
+    ]);
+  });
+
   test("stops paging at a page with no new names", async (t) => {
     const odp = await fakeOdp(({ apiBase }) => ({
       api: {
@@ -303,6 +363,8 @@ describe("download", () => {
     signal,
     stallMs,
   }) => {
+    /** @type {import("../lib/progress.mjs").ProgressEvent[]} */
+    const events = [];
     const odp = await fakeOdp(({ signedBase }) => ({
       api: { [FILE_PATH]: api(signedBase) },
       signed: { [SIGNED_PATH]: signed },
@@ -317,6 +379,8 @@ describe("download", () => {
       fileSize,
       signal,
       stallMs,
+      file: "ipg240102.zip",
+      progress: (e) => events.push(e),
     });
 
     const text = JSON.stringify(outcome.detail);
@@ -328,7 +392,7 @@ describe("download", () => {
       assert.equal(r.headers.range, undefined);
     }
 
-    return { odp, outcome, partPath, kept: await exists(partPath) };
+    return { odp, outcome, partPath, kept: await exists(partPath), events };
   };
 
   test("ok, through the signed URL with no key", async (t) => {
@@ -456,6 +520,16 @@ describe("download", () => {
     assert.equal(outcome.result, "http-error");
     assert.equal(outcome.detail.status, 500);
     assert.equal(kept, false);
+  });
+
+  test("a failed download still reports its end", async (t) => {
+    const { events } = await fetchOne({ t, signed: { status: 500 } });
+
+    assert.deepEqual(events.at(-1), { type: "download-end", file: "ipg240102.zip" });
+    assert.equal(
+      events.some((e) => e.type === "download-check"),
+      false,
+    );
   });
 
   test("a dropped connection is http-error", async (t) => {
