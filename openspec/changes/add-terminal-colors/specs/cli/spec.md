@@ -5,9 +5,10 @@
 ### Requirement: Terminal colors
 
 Output SHALL be colored only on a stream that is a terminal supporting color. `NO_COLOR` and
-`NODE_DISABLE_COLORS` SHALL turn colors off, `FORCE_COLOR` SHALL turn them on anywhere, and each
-stream SHALL be decided on its own. Colors only add escape codes around text, so the text, the
-JSON, and the exit codes are the same with colors on or off.
+`NODE_DISABLE_COLORS` SHALL turn colors off, and each stream SHALL be decided on its own.
+`FORCE_COLOR` SHALL turn colors on for stderr anywhere, but stdout SHALL be colored only when it is
+a terminal, so piped or redirected results are always plain JSON lines. Text and exit codes are the
+same with colors on or off.
 
 #### Scenario: Piped output
 
@@ -22,6 +23,11 @@ JSON, and the exit codes are the same with colors on or off.
 #### Scenario: Stdout piped, stderr a terminal
 
 - **WHEN** a download run's stdout is redirected to a file and stderr is a terminal
+- **THEN** the file holds plain JSON lines, and stderr is colored
+
+#### Scenario: FORCE_COLOR with stdout redirected
+
+- **WHEN** `FORCE_COLOR` is set and a download run's stdout is redirected to a file
 - **THEN** the file holds plain JSON lines, and stderr is colored
 
 #### Scenario: Colors used

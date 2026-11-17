@@ -9,7 +9,8 @@ run's output.
 
 - Color stderr lines and the per-file `state` on stdout when the stream is a terminal that supports
   color. Node's `util.styleText` decides, so `NO_COLOR`, `NODE_DISABLE_COLORS`, and `FORCE_COLOR`
-  are honored, and a pipe or file stays plain. Each stream is decided on its own.
+  are honored, and a pipe or file stays plain. Each stream is decided on its own. `FORCE_COLOR`
+  colors only stderr off a terminal, so stdout results stay valid JSON lines wherever they go.
 - No new dependencies, no flag.
 
 ## Capabilities

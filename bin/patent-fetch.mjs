@@ -303,7 +303,12 @@ Output:
         out: process.stdout,
         err: process.stderr,
         level: values.quiet === true ? "quiet" : values.verbose === true ? "verbose" : "default",
-        color: { out: supportsColor(process.stdout), err: supportsColor(process.stderr) },
+        color: {
+          // Results are colored only for a person at a terminal. FORCE_COLOR alone doesn't, so
+          // stdout piped or redirected anywhere is always plain JSON lines.
+          out: process.stdout.isTTY === true && supportsColor(process.stdout),
+          err: supportsColor(process.stderr),
+        },
       });
       /** @type {import("../lib/actions/download.mjs").FileState[]} */
       const states = [];

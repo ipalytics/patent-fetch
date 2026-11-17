@@ -394,6 +394,30 @@ describe("cli: download", () => {
     assert.match(stderr, /^patent-fetch: 2 held in \d+\.\ds\n$/);
   });
 
+  test("FORCE_COLOR colors stderr but leaves piped stdout plain JSON", async () => {
+    const dir = await heldStore();
+    const { code, stdout, stderr } = await cliWith(
+      { PATENT_FETCH_STORE_DIR: dir, FORCE_COLOR: "1" },
+      "download",
+      "--check",
+      "--from",
+      "2024-01-02",
+      "--to",
+      "2024-01-09",
+    );
+
+    assert.equal(code, 0);
+    assert.equal(stdout.includes("\x1b["), false);
+    assert.deepEqual(
+      stdout
+        .trimEnd()
+        .split("\n")
+        .map((l) => JSON.parse(l).state),
+      ["held", "held"],
+    );
+    assert.equal(stderr.includes("\x1b["), true);
+  });
+
   test("--quiet and --verbose together are a usage error starting --quiet:", async () => {
     const dir = await tempDir();
     const { code, stdout, stderr } = await cli(
