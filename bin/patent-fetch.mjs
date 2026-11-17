@@ -338,6 +338,8 @@ Output:
 
         return complete ? 0 : 2;
       } finally {
+        // Clear the live line even when no summary prints, so an error message starts its own line.
+        reporter.close();
         if (started || states.length > 0) {
           reporter.summary(summarize(states));
         }

@@ -41,10 +41,14 @@ it to `fetchListing`, `odp.download`, and `acquireLock`. Events:
 | `download-start` | `file`, `size`                          | default                             |
 | `download-bytes` | `file`, `bytes`, `size`                 | live line / 30 s lines              |
 | `download-check` | `file`                                  | default                             |
-| `download-done`  | `file`, `bytes`, `ms`                   | default                             |
+| `download-end`   | `file`                                  | clears it from the live line        |
+| `download-done`  | `file`, `bytes`                         | default                             |
 | `adopt-check`    | `file`, `size`                          | default                             |
 
-`lib/` measures `ms` with its injected clock, so tests get exact values. The reporter decides
+`download-end` comes from `odp.download`'s `finally`, so every way a download ends, including an
+error, a stall, or an abort, takes it off the live line. A download's time and speed are measured
+by the reporter, from `download-start` to `download-check`, so the zip check, store move, and
+record write don't slow the reported speed. Elsewhere, `lib/` measures `ms` with its injected clock, so tests get exact values. The reporter decides
 levels, so `lib/` doesn't know about `--quiet`.
 
 _Alternative:_ `lib/` emits finished strings with a level. Rejected: the live line needs numbers,

@@ -984,7 +984,8 @@ describe("download progress events", () => {
       ...LISTING_EVENTS,
       { type: "download-start", file: "ipg240102.zip", size: ZIP.length },
       { type: "download-check", file: "ipg240102.zip" },
-      { type: "download-done", file: "ipg240102.zip", bytes: ZIP.length, ms: 0 },
+      { type: "download-end", file: "ipg240102.zip" },
+      { type: "download-done", file: "ipg240102.zip", bytes: ZIP.length },
     ]);
     const bytes = r.events.filter((e) => e.type === "download-bytes");
     assert.ok(bytes.length > 0);

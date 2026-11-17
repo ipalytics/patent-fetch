@@ -363,6 +363,8 @@ describe("download", () => {
     signal,
     stallMs,
   }) => {
+    /** @type {import("../lib/progress.mjs").ProgressEvent[]} */
+    const events = [];
     const odp = await fakeOdp(({ signedBase }) => ({
       api: { [FILE_PATH]: api(signedBase) },
       signed: { [SIGNED_PATH]: signed },
@@ -377,6 +379,8 @@ describe("download", () => {
       fileSize,
       signal,
       stallMs,
+      file: "ipg240102.zip",
+      progress: (e) => events.push(e),
     });
 
     const text = JSON.stringify(outcome.detail);
@@ -388,7 +392,7 @@ describe("download", () => {
       assert.equal(r.headers.range, undefined);
     }
 
-    return { odp, outcome, partPath, kept: await exists(partPath) };
+    return { odp, outcome, partPath, kept: await exists(partPath), events };
   };
 
   test("ok, through the signed URL with no key", async (t) => {
@@ -516,6 +520,16 @@ describe("download", () => {
     assert.equal(outcome.result, "http-error");
     assert.equal(outcome.detail.status, 500);
     assert.equal(kept, false);
+  });
+
+  test("a failed download still reports its end", async (t) => {
+    const { events } = await fetchOne({ t, signed: { status: 500 } });
+
+    assert.deepEqual(events.at(-1), { type: "download-end", file: "ipg240102.zip" });
+    assert.equal(
+      events.some((e) => e.type === "download-check"),
+      false,
+    );
   });
 
   test("a dropped connection is http-error", async (t) => {

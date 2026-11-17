@@ -19,6 +19,13 @@ describe("formatBytes", () => {
     assert.equal(formatBytes(999_500), "1.00 MB");
     assert.equal(formatBytes(1_000_000_000), "1.00 GB");
   });
+
+  test("keeps 3 significant digits when rounding reaches 10, 100, or 1000", () => {
+    assert.equal(formatBytes(9_996), "10.0 kB");
+    assert.equal(formatBytes(99_960), "100 kB");
+    assert.equal(formatBytes(999.7), "1.00 kB");
+    assert.equal(formatBytes(999_600), "1.00 MB");
+  });
 });
 
 describe("formatDuration", () => {
@@ -74,13 +81,18 @@ const ALL = [
   { type: "adopt-check", file: "ipg250107.zip", size: 1_210_000_000 },
   { type: "download-start", file: "ipg250107.zip", size: 1_210_000_000 },
   { type: "download-check", file: "ipg250107.zip" },
-  { type: "download-done", file: "ipg250107.zip", bytes: 1_210_000_000, ms: 88_000 },
+  { type: "download-end", file: "ipg250107.zip" },
+  { type: "download-done", file: "ipg250107.zip", bytes: 1_210_000_000 },
 ];
 
 describe("createReporter: levels", () => {
   test("default prints each default line", () => {
-    const { reporter, err } = harness();
+    const { reporter, err, time } = harness();
     for (const event of ALL) {
+      // The transfer takes 88 s, from its start to its zip check.
+      if (event.type === "download-check") {
+        time.ms = 88_000;
+      }
       reporter.progress(event);
     }
 
@@ -171,12 +183,16 @@ describe("createReporter: not a terminal", () => {
   test("a 10 s download gets no line between its start and finish", () => {
     const h = harness();
     drive(h, { file: "a.zip", size: 100_000_000, seconds: 10, every: 1 });
-    h.reporter.progress({ type: "download-done", file: "a.zip", bytes: 100_000_000, ms: 10_000 });
+    h.reporter.progress({ type: "download-check", file: "a.zip" });
+    h.time.ms = 30_000;
+    h.reporter.progress({ type: "download-done", file: "a.zip", bytes: 100_000_000 });
 
     assert.equal(
       h.err(),
       [
         "patent-fetch: a.zip: downloading 100 MB",
+        "patent-fetch: a.zip: checking the zip",
+        // The 20 s zip check after the transfer doesn't count toward the time or speed.
         "patent-fetch: a.zip: downloaded 100 MB in 10s, 10.0 MB/s",
         "",
       ].join("\n"),
@@ -240,6 +256,50 @@ describe("createReporter: live line", () => {
     h.reporter.progress({ type: "download-start", file: "b.zip", size: 1000 });
     h.reporter.summary("1 bad");
     assert.equal(h.err().endsWith(`${CLEAR}patent-fetch: 1 bad in 0.0s\n`), true);
+  });
+
+  test("a download that ends early leaves it, and later lines don't redraw it", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    h.reporter.progress({ type: "download-end", file: "a.zip" });
+    h.reporter.warn("a.zip: download ended with HTTP 500; stopped the run");
+
+    assert.equal(
+      h.err(),
+      [
+        "patent-fetch: a.zip: downloading 1.00 kB\n",
+        `${CLEAR}a.zip 0% 0 B/1.00 kB`,
+        CLEAR,
+        "patent-fetch: a.zip: download ended with HTTP 500; stopped the run\n",
+      ].join(""),
+    );
+  });
+
+  test("an early end keeps the other downloads on the line", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    h.reporter.progress({ type: "download-start", file: "b.zip", size: 1000 });
+    h.reporter.progress({ type: "download-end", file: "a.zip" });
+
+    assert.equal(h.err().split(CLEAR).at(-1), "b.zip 0% 0 B/1.00 kB");
+  });
+
+  test("close clears it with no summary, and is safe to call twice", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    h.reporter.close();
+    h.reporter.close();
+    h.reporter.warn("unexpected");
+
+    assert.equal(
+      h.err(),
+      [
+        "patent-fetch: a.zip: downloading 1.00 kB\n",
+        `${CLEAR}a.zip 0% 0 B/1.00 kB`,
+        CLEAR,
+        "patent-fetch: unexpected\n",
+      ].join(""),
+    );
   });
 
   test("a result on stdout clears and redraws it too", () => {
