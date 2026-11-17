@@ -15,6 +15,22 @@ const run = promisify(execFile);
 /** @param {...string} args */
 const cli = (...args) => cliWith({}, ...args);
 
+/** A regex source for the start of a `--timestamps` stderr line, to the `patent-fetch: ` prefix. */
+const STAMPED = String.raw`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z patent-fetch: `;
+
+/**
+ * @param {string} help
+ * @returns {number[]} each distinct column where an option's description starts
+ */
+const descriptionColumns = (help) => [
+  ...new Set(
+    help
+      .split("\n")
+      .map((line) => /^ {2}-.*? {2,}(?=\S)/.exec(line)?.[0].length)
+      .filter((column) => column !== undefined),
+  ),
+];
+
 describe("cli: help and usage", () => {
   test("no subcommand prints usage to stderr and exits 1", async () => {
     const { code, stdout, stderr } = await cli();
@@ -50,6 +66,7 @@ describe("cli: help and usage", () => {
     }
     assert.match(stdout, /default: grant/);
     assert.match(stdout, /default: US/);
+    assert.deepEqual(descriptionColumns(stdout), [30]);
   });
 
   test("ledger with no subcommand prints its usage to stderr and exits 1", async () => {
@@ -245,6 +262,7 @@ describe("cli: download", () => {
     ]) {
       assert.match(stdout, new RegExp(`^ {2}${flag} `, "m"));
     }
+    assert.deepEqual(descriptionColumns(stdout), [30]);
   });
 
   test("no store dir is a usage error, before anything else", async () => {
@@ -365,12 +383,14 @@ describe("cli: download", () => {
 
     assert.equal(code, 0);
 
-    // Each line ends with `at`, the one key whose value changes from run to run.
-    const lines = stdout.trimEnd().split("\n");
-    const results = lines.map((l) => JSON.parse(l));
-    for (const [i, line] of lines.entries()) {
-      assert.ok(line.endsWith(`,"at":${JSON.stringify(results[i].at)}}`));
-      assert.ok(isTimestamp(results[i].at));
+    // `at` is the last key, and the one value that changes from run to run.
+    const results = stdout
+      .trimEnd()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    for (const result of results) {
+      assert.equal(Object.keys(result).at(-1), "at");
+      assert.ok(isTimestamp(result.at));
     }
     assert.deepEqual(
       results.map(({ at: _at, ...rest }) => rest),
@@ -453,8 +473,23 @@ describe("cli: download", () => {
     );
 
     assert.equal(code, 0);
-    assert.match(stderr, /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z patent-fetch: .*\n){2}$/);
-    assert.equal(stdout.includes("patent-fetch:"), false);
+    assert.match(stderr, new RegExp(`^(${STAMPED}.*\n){2}$`));
+    // Each stdout line is still a whole JSON result, with no stamp in front.
+    assert.deepEqual(
+      stdout
+        .trimEnd()
+        .split("\n")
+        .map((l) => JSON.parse(l).file),
+      ["ipg240102.zip", "ipg240109.zip"],
+    );
+  });
+
+  test("--timestamps stamps a parse error", async () => {
+    const { code, stdout, stderr } = await cli("download", "--timestamps", "--frm", "2024");
+
+    assert.equal(code, 1);
+    assert.equal(stdout, "");
+    assert.match(stderr, new RegExp(`^${STAMPED}Unknown option '--frm'\n$`));
   });
 
   test("--timestamps stamps a stop line that exits 2", async () => {
@@ -473,7 +508,7 @@ describe("cli: download", () => {
 
     assert.equal(code, 2);
     assert.equal(stdout, "");
-    assert.match(stderr, /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z patent-fetch: .*\n){2}$/);
+    assert.match(stderr, new RegExp(`^(${STAMPED}.*\n){2}$`));
     assert.match(stderr.trimEnd().split("\n").at(-1) ?? "", /: not a regular file; move it aside/);
   });
 
@@ -490,10 +525,7 @@ describe("cli: download", () => {
     );
 
     assert.equal(code, 1);
-    assert.match(
-      stderr,
-      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z patent-fetch: --quiet: can't be used with --verbose\n$/,
-    );
+    assert.match(stderr, new RegExp(`^${STAMPED}--quiet: can't be used with --verbose\n$`));
   });
 
   test("without --timestamps, every stderr line starts patent-fetch:", async () => {

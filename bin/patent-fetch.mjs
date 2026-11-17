@@ -39,8 +39,12 @@ import { createReporter, formatLine, formatStamp, supportsColor } from "../lib/p
  * @property {Record<string, Option>} [options]
  * @property {Positional[]} [positionals]
  * @property {Command[]} [subcommands] a command with subcommands has no `run` of its own
- * @property {(opts: { values: Values, positionals: string[] }) => Promise<number | void>} [run]
- *   resolves to an exit code, or nothing for 0
+ * @property {(opts: {
+ *   values: Values,
+ *   positionals: string[],
+ *   now: () => string,
+ * }) => Promise<number | void>} [run] resolves to an exit code, or nothing for 0. `now` is the
+ *   wall clock that error stamps also use.
  */
 
 /**
@@ -296,8 +300,8 @@ Output:
   -v, --verbose               Also print each listing page, pacing wait, and lock poll
   --timestamps                Start each stderr line with the UTC time, such as
                               2026-11-17T21:48:40Z, except the live line
-  -h, --help                 Show this help`,
-    run: async ({ values }) => {
+  -h, --help                  Show this help`,
+    run: async ({ values, now }) => {
       if (values.quiet === true && values.verbose === true) {
         throw new UsageError("--quiet: can't be used with --verbose");
       }
@@ -306,6 +310,7 @@ Output:
         out: process.stdout,
         err: process.stderr,
         level: values.quiet === true ? "quiet" : values.verbose === true ? "verbose" : "default",
+        now,
         timestamps: values.timestamps === true,
         color: {
           // Results are colored only for a person at a terminal. FORCE_COLOR alone doesn't, so
@@ -411,10 +416,10 @@ const isParseArgsError = (err) =>
 const isHelp = (arg) => arg === "--help" || arg === "-h";
 
 /**
- * @param {string[]} argv
+ * @param {{ argv: string[], now?: () => string }} opts `now` is the wall clock for stamps
  * @returns {Promise<number>} exit code
  */
-const main = async (argv) => {
+const main = async ({ argv, now = nowUtc }) => {
   const [name, ...rest] = argv;
   if (name !== undefined && isHelp(name)) {
     console.log(USAGE);
@@ -448,40 +453,36 @@ const main = async (argv) => {
     args = subArgs;
   }
 
-  const { values, positionals } = parseArgs({
-    args,
-    options: { ...command.options, help: { type: "boolean", short: "h" } },
-    strict: true,
-    allowPositionals: Boolean(command.positionals),
-  });
-  const { help, ...flags } = values;
-  if (help) {
-    console.log(command.help);
-    return 0;
-  }
-
-  checkPositionals({ command: label, declared: command.positionals, given: positionals });
-
+  // Read from the raw args, so a parse error in a --timestamps run is stamped too.
+  const stamp = command.options?.timestamps !== undefined && args.includes("--timestamps");
   try {
-    return (await command.run?.({ values: flags, positionals })) ?? 0;
-  } catch (err) {
-    // Only a command that got --timestamps prints its own error, so the line can carry a stamp.
-    // Every other error goes to the caller, unstamped.
-    if (!("timestamps" in flags && flags.timestamps === true)) {
-      throw err;
+    const { values, positionals } = parseArgs({
+      args,
+      options: { ...command.options, help: { type: "boolean", short: "h" } },
+      strict: true,
+      allowPositionals: Boolean(command.positionals),
+    });
+    const { help, ...flags } = values;
+    if (help) {
+      console.log(command.help);
+      return 0;
     }
 
-    return printError({ err, stamp: true });
+    checkPositionals({ command: label, declared: command.positionals, given: positionals });
+
+    return (await command.run?.({ values: flags, positionals, now })) ?? 0;
+  } catch (err) {
+    return printError({ err, at: stamp ? now() : undefined });
   }
 };
 
 /**
  * Print an error as one stderr line.
  *
- * @param {{ err: unknown, stamp: boolean }} opts `stamp` puts the current UTC time in front
+ * @param {{ err: unknown, at?: string }} opts `at` is a timestamp to put in front, to the second
  * @returns {number} the exit code: 2 for a stop, else 1
  */
-const printError = ({ err, stamp }) => {
+const printError = ({ err, at }) => {
   const stop = err instanceof StopError;
   const usage = err instanceof UsageError || isParseArgsError(err);
   const color = supportsColor(process.stderr);
@@ -495,17 +496,18 @@ const printError = ({ err, stamp }) => {
     format: "red",
     color,
   });
-  console.error(`${stamp ? formatStamp({ at: nowUtc(), color }) : ""}${line}`);
+  console.error(`${at === undefined ? "" : formatStamp({ at, color })}${line}`);
 
   return stop ? 2 : 1;
 };
 
 if (import.meta.main) {
-  main(process.argv.slice(2))
+  main({ argv: process.argv.slice(2) })
     .then((code) => {
       process.exitCode = code;
     })
     .catch((err) => {
-      process.exitCode = printError({ err, stamp: false });
+      // main prints its own errors; this catches only a failure while printing one.
+      process.exitCode = printError({ err });
     });
 }

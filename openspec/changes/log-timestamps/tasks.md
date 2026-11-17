@@ -23,8 +23,8 @@
       a dim stamp with color on, no stamp on the live line, and no stamp with the option off.
       Verify: `npm test` passes.
 - [x] 2.2 Add `--timestamps` to `download` in `bin/patent-fetch.mjs`, under "Output" in the help,
-      and pass it to the reporter. Move error printing into a shared helper, and have `main` print
-      errors thrown by `run` with a stamp when the command got `--timestamps` (design §4). In
+      and pass it to the reporter. Have `main` print every error through one helper, stamped with
+      the reporter's clock when the command's args include `--timestamps` (design §4). In
       `test/cli.test.mjs`, check that every stderr line of a `--timestamps` run starts with a
       `YYYY-MM-DDTHH:mm:ssZ ` stamp, including a stop line that exits 2, and that lines without the
       flag start `patent-fetch: `. Verify: `npm test` passes.

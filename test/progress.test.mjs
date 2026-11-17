@@ -49,12 +49,19 @@ describe("formatDuration", () => {
 const NOW = "2026-11-17T21:48:40.123Z";
 
 /**
- * A reporter on fake streams and a fake clock.
+ * A reporter on fake streams and fake clocks. Set `time.ms` and `wall.at` to move them.
  *
- * @param {{ level?: "quiet" | "default" | "verbose", tty?: boolean, columns?: number }} [opts]
+ * @param {{
+ *   level?: "quiet" | "default" | "verbose",
+ *   tty?: boolean,
+ *   columns?: number,
+ *   timestamps?: boolean,
+ *   color?: { out: boolean, err: boolean },
+ * }} [opts]
  */
-const harness = ({ level, tty = false, columns } = {}) => {
+const harness = ({ level, tty = false, columns, timestamps, color } = {}) => {
   const time = { ms: 0 };
+  const wall = { at: NOW };
   /** @type {string[]} */
   const outLog = [];
   /** @type {string[]} */
@@ -64,10 +71,12 @@ const harness = ({ level, tty = false, columns } = {}) => {
     err: { write: (text) => errLog.push(text), isTTY: tty, columns },
     level,
     clock: () => time.ms,
-    now: () => NOW,
+    now: () => wall.at,
+    timestamps,
+    color,
   });
 
-  return { time, reporter, out: () => outLog.join(""), err: () => errLog.join("") };
+  return { time, wall, reporter, out: () => outLog.join(""), err: () => errLog.join("") };
 };
 
 /** @typedef {import("../lib/progress.mjs").ProgressEvent} ProgressEvent */
@@ -348,21 +357,7 @@ describe("createReporter: colors", () => {
   ) => `\x1b[${open}m${t}\x1b[${close}m`;
 
   /** @param {{ out: boolean, err: boolean }} color */
-  const colored = (color) => {
-    /** @type {string[]} */
-    const outLog = [];
-    /** @type {string[]} */
-    const errLog = [];
-    const reporter = createReporter({
-      out: { write: (text) => outLog.push(text) },
-      err: { write: (text) => errLog.push(text) },
-      clock: () => 0,
-      now: () => NOW,
-      color,
-    });
-
-    return { reporter, out: () => outLog.join(""), err: () => errLog.join("") };
-  };
+  const colored = (color) => harness({ color });
 
   test("stderr: a dim prefix, a yellow warning, a green download, a bold summary", () => {
     const { reporter, err } = colored({ out: false, err: true });
@@ -405,25 +400,15 @@ describe("createReporter: colors", () => {
 
 describe("createReporter: timestamps", () => {
   /**
+   * A `harness` with timestamps on, at 2026-11-17 21:48:27.9 UTC.
+   *
    * @param {{ timestamps?: boolean, color?: boolean, tty?: boolean }} [opts]
    */
   const stamped = ({ timestamps = true, color = false, tty = false } = {}) => {
-    const wall = { at: "2026-11-17T21:48:27.900Z" };
-    const time = { ms: 0 };
-    /** @type {string[]} */
-    const outLog = [];
-    /** @type {string[]} */
-    const errLog = [];
-    const reporter = createReporter({
-      out: { write: (text) => outLog.push(text) },
-      err: { write: (text) => errLog.push(text), isTTY: tty },
-      clock: () => time.ms,
-      now: () => wall.at,
-      timestamps,
-      color: { out: false, err: color },
-    });
+    const h = harness({ timestamps, tty, color: { out: false, err: color } });
+    h.wall.at = "2026-11-17T21:48:27.900Z";
 
-    return { wall, time, reporter, out: () => outLog.join(""), err: () => errLog.join("") };
+    return h;
   };
 
   test("a download start line starts with the time to the second", () => {
