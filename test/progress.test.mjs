@@ -45,6 +45,9 @@ describe("formatDuration", () => {
   });
 });
 
+/** The wall time every fake reporter reports. */
+const NOW = "2026-11-17T21:48:40.123Z";
+
 /**
  * A reporter on fake streams and a fake clock.
  *
@@ -61,6 +64,7 @@ const harness = ({ level, tty = false, columns } = {}) => {
     err: { write: (text) => errLog.push(text), isTTY: tty, columns },
     level,
     clock: () => time.ms,
+    now: () => NOW,
   });
 
   return { time, reporter, out: () => outLog.join(""), err: () => errLog.join("") };
@@ -138,12 +142,28 @@ describe("createReporter: levels", () => {
     assert.equal(err(), "patent-fetch: careful\npatent-fetch: 2 downloaded, 50 held in 4m12s\n");
   });
 
-  test("results go to stdout as JSON lines", () => {
+  test("results go to stdout as JSON lines, ending with `at`", () => {
     const { reporter, out, err } = harness();
     reporter.result({ file: "a.zip", state: "held" });
 
-    assert.equal(out(), '{"file":"a.zip","state":"held"}\n');
+    assert.equal(out(), '{"file":"a.zip","state":"held","at":"2026-11-17T21:48:40.123Z"}\n');
     assert.equal(err(), "");
+  });
+
+  test("a downloaded file's line", () => {
+    const { reporter, out } = harness();
+    reporter.result({
+      date: "2024-01-02",
+      product: "PTGRXML",
+      file: "ipg240102.zip",
+      path: "uspto/ptgrxml/2024/ipg240102.zip",
+      state: "downloaded",
+    });
+
+    assert.equal(
+      out(),
+      '{"date":"2024-01-02","product":"PTGRXML","file":"ipg240102.zip","path":"uspto/ptgrxml/2024/ipg240102.zip","state":"downloaded","at":"2026-11-17T21:48:40.123Z"}\n',
+    );
   });
 });
 
@@ -308,7 +328,7 @@ describe("createReporter: live line", () => {
     h.reporter.result({ file: "x" });
 
     assert.equal(h.err().split(CLEAR).length, 4);
-    assert.equal(h.out(), '{"file":"x"}\n');
+    assert.equal(h.out(), `{"file":"x","at":"${NOW}"}\n`);
   });
 
   test("quiet draws no live line", () => {
@@ -337,6 +357,7 @@ describe("createReporter: colors", () => {
       out: { write: (text) => outLog.push(text) },
       err: { write: (text) => errLog.push(text) },
       clock: () => 0,
+      now: () => NOW,
       color,
     });
 
@@ -367,8 +388,8 @@ describe("createReporter: colors", () => {
 
     assert.equal(
       out(),
-      `{"file":"a.zip",${paint("31", "39", '"state":"bad"')},"reason":"zip"}\n` +
-        `{"file":"b.zip",${paint("32", "39", '"state":"downloaded"')}}\n`,
+      `{"file":"a.zip",${paint("31", "39", '"state":"bad"')},"reason":"zip","at":"${NOW}"}\n` +
+        `{"file":"b.zip",${paint("32", "39", '"state":"downloaded"')},"at":"${NOW}"}\n`,
     );
     assert.equal(err(), "");
   });
@@ -378,6 +399,86 @@ describe("createReporter: colors", () => {
     reporter.warn("careful");
     reporter.result({ state: "bad" });
 
-    assert.equal(err() + out(), 'patent-fetch: careful\n{"state":"bad"}\n');
+    assert.equal(err() + out(), `patent-fetch: careful\n{"state":"bad","at":"${NOW}"}\n`);
+  });
+});
+
+describe("createReporter: timestamps", () => {
+  /**
+   * @param {{ timestamps?: boolean, color?: boolean, tty?: boolean }} [opts]
+   */
+  const stamped = ({ timestamps = true, color = false, tty = false } = {}) => {
+    const wall = { at: "2026-11-17T21:48:27.900Z" };
+    const time = { ms: 0 };
+    /** @type {string[]} */
+    const outLog = [];
+    /** @type {string[]} */
+    const errLog = [];
+    const reporter = createReporter({
+      out: { write: (text) => outLog.push(text) },
+      err: { write: (text) => errLog.push(text), isTTY: tty },
+      clock: () => time.ms,
+      now: () => wall.at,
+      timestamps,
+      color: { out: false, err: color },
+    });
+
+    return { wall, time, reporter, out: () => outLog.join(""), err: () => errLog.join("") };
+  };
+
+  test("a download start line starts with the time to the second", () => {
+    const { reporter, err } = stamped();
+    reporter.progress({ type: "download-start", file: "ipg180628.zip", size: 139_000_000 });
+
+    assert.equal(err(), "2026-11-17T21:48:27Z patent-fetch: ipg180628.zip: downloading 139 MB\n");
+  });
+
+  test("warnings and the summary are stamped too", () => {
+    const { reporter, err, wall, time } = stamped();
+    reporter.warn("careful");
+    time.ms = 2000;
+    wall.at = "2026-11-17T21:50:00.000Z";
+    reporter.summary("50 held");
+
+    assert.equal(
+      err(),
+      "2026-11-17T21:48:27Z patent-fetch: careful\n" +
+        "2026-11-17T21:50:00Z patent-fetch: 50 held in 2.0s\n",
+    );
+  });
+
+  test("results on stdout are not stamped", () => {
+    const { reporter, out } = stamped();
+    reporter.result({ file: "a.zip", state: "held" });
+
+    assert.equal(out(), '{"file":"a.zip","state":"held","at":"2026-11-17T21:48:27.900Z"}\n');
+  });
+
+  test("the stamp is dim when stderr has color", () => {
+    const { reporter, err } = stamped({ color: true });
+    reporter.progress({ type: "listing-start", product: "PTGRXML" });
+
+    assert.equal(
+      err(),
+      "\x1b[2m2026-11-17T21:48:27Z\x1b[22m \x1b[2mpatent-fetch:\x1b[22m PTGRXML listing: fetching\n",
+    );
+  });
+
+  test("the live line has no stamp, and the line above it does", () => {
+    const { reporter, err } = stamped({ tty: true });
+    reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+
+    assert.equal(
+      err(),
+      "2026-11-17T21:48:27Z patent-fetch: a.zip: downloading 1.00 kB\n\r\x1b[2Ka.zip 0% 0 B/1.00 kB",
+    );
+  });
+
+  test("without the option, lines carry no stamp", () => {
+    const { reporter, err } = stamped({ timestamps: false });
+    reporter.warn("careful");
+    reporter.summary("1 held");
+
+    assert.equal(err(), "patent-fetch: careful\npatent-fetch: 1 held in 0.0s\n");
   });
 });
