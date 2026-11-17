@@ -67,7 +67,8 @@ Each file SHALL produce one JSON line on stdout when it's resolved, with `date`,
 `path` (relative to the store directory), `state`, and `reason` when there is one. `state` is one of
 `held`, `adopted`, `downloaded`, `missing`, `adoptable`, `bad`, `refused`, or `skipped`. Lines come
 in the order files resolve, which can differ from `list` order when downloads overlap. A one-line
-summary of counts by state SHALL go to stderr.
+summary of counts by state, ending with the run's total time, SHALL go to stderr, including when
+the run stops.
 
 #### Scenario: A downloaded file
 
@@ -79,6 +80,11 @@ summary of counts by state SHALL go to stderr.
 
 - **WHEN** the ledger refuses a file for `quota-cap`
 - **THEN** its line has `state` `refused` and `reason` `quota-cap`
+
+#### Scenario: Summary with time
+
+- **WHEN** a run downloads 2 files and holds 50, taking 4 minutes 12 seconds
+- **THEN** the last stderr line is `patent-fetch: 2 downloaded, 50 held in 4m12s`
 
 #### Scenario: Overlapping downloads finish out of order
 
