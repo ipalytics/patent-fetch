@@ -39,6 +39,25 @@
       rerun after an adoption). Verify by reading the table against the stop messages in the tests.
 - [x] 2.5 `npm run check` passes.
 
+## 3. Review follow-ups
+
+- [x] 3.1 In `lib/stall.mjs`, make `touch` refresh one timer, and add `watched` and `StallError`
+      (design §1–§3). Move `checkFull`'s race onto it, untracking each entry's streams once they
+      finish, and give `OpenStream` one object argument. Rename `ZipStallError` to `StallError`
+      in callers and tests. Verify: existing `checkFull: stall` tests pass with the new name.
+- [x] 3.2 In `lib/zip.mjs`, report damage only for a zlib error and rethrow other stream errors
+      (design §5). In `test/zip.test.mjs`, a stream that errors with EIO rejects with that error,
+      for both a stored and a deflated entry, and a corrupt deflate stream still returns
+      `{ ok: false, reason: "zip" }`.
+- [x] 3.3 Run `hashFile({ path, signal, stallMs, openStream })` under `watched` (design §3), and in
+      the download action take an optional `hash` and stop on a `StallError` from either the check
+      or the hash. In `test/download.test.mjs`, a hash that never reads stops the run with
+      `hashing stalled, with no data read for 1s; left the file in place ...`, writing no record.
+- [x] 3.4 Build the after-download stall message from `StallError` (design §4), share the stuck
+      stream from `test/helpers.mjs`, and make "a slow but moving read passes" use 8 chunks 50 ms
+      apart with `stallMs: 250`.
+- [x] 3.5 `npm run check` passes.
+
 ## Workflow follow-up
 
 - After merge, update the run checkout (`git -C ~/scm/ipa/patent-fetch-run checkout --detach main`)

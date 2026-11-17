@@ -31,35 +31,50 @@ row on a copy of that file.
 
 ## Decisions
 
-**1. The check ends itself, rather than trusting `pipeline` to honor its signal.** `checkFull`
-takes `stallMs` and races the work against a promise that rejects when either an idle timer fires
-or the caller's signal aborts. Each chunk read restarts the timer, and so does the start of each
-entry. When the race is lost, the check destroys the entry's read and inflate streams, best effort,
-and settles at once without waiting for them to close.
+**1. Watched reads end themselves, rather than trusting `pipeline` to honor its signal.** A helper
+in `lib/stall.mjs`, `watched`, runs a piece of read work with an optional `stallMs`, and races it
+against a promise that rejects when either an idle timer fires or the caller's signal aborts. The
+work restarts the timer on each chunk read (and `checkFull` also at the start of each entry), and
+registers its streams with `track`, which returns an untrack function for when they finish. When
+the race is lost, the helper destroys the streams still tracked, best effort, and settles at once
+without waiting for them to close. Untracking finished streams keeps a zip with thousands of
+entries from holding every spent stream until the check ends.
 _Alternative:_ keep `pipeline`'s `signal` and add a timer that aborts it. That's what failed live,
 so it can't be the fix by itself.
 
-**2. One stall watch, shared.** Move `stallWatch` out of `lib/odp.mjs` into a small module, and
-use it in both places. Its timer stays ref'd while armed. If a stuck check holds no other handle,
-an unref'd timer would let the event loop empty, and the CLI would exit 0 with nothing done.
-`stop()` clears it on every way out, so it never outlives the work.
+**2. One stall watch, shared.** Move `stallWatch` out of `lib/odp.mjs` into `lib/stall.mjs`, and
+use it for downloads and watched reads. Its timer stays ref'd while armed. If a stuck check holds no
+other handle, an unref'd timer would let the event loop empty, and the CLI would exit 0 with nothing
+done. `touch` refreshes one timer rather than making a new one per chunk. `stop()` clears it on
+every way out, so it never outlives the work.
 
-**3. A stalled check is a `stalled` outcome, with `detail.stage: "check"`.** The existing rule that
+**3. Adoption's hash is watched too.** Adopting a file runs `checkFull`, then `hashFile` over the
+whole file for its record. That second read can hang in the same way, so `hashFile` runs under
+`watched` with the same signal and `stallMs`. A stall in either throws a `StallError` naming what
+stalled (`zip check` or `hashing`), and adoption stops the run the same way for both.
+
+**4. A stalled check is a `stalled` outcome, with `detail.stage: "check"`.** The existing rule that
 any outcome other than verified success needs `--allow-repeat` already covers it, and status and
 docs already explain `stalled`. The detail separates it from a network stall in the ledger, and the
-stop message says `zip check stalled, with no data read for 60s`.
+stop message says `zip check stalled, with no data read for 60s`, taken from the `StallError`'s
+message so both paths say the same thing.
 _Alternative:_ a new result such as `check-stalled`. That adds a ledger result, a docs row, and a
 `--allow-repeat` case for the same handling.
 
-**4. A stalled check isn't `bad`.** The bytes are probably fine; the reader is what failed. After a
-download the `.part` is deleted, as for every non-`ok` outcome, and the next run downloads again
-with `--allow-repeat`. On adoption the saved file stays in place with no record and the run stops,
-so the next run checks it again with no request.
+**5. A failed reader isn't a damaged file.** A stall, or a read error such as EIO or EMFILE, says
+nothing about the bytes. Only a zlib error (a code starting `Z_`) or a CRC or size mismatch means
+the zip is damaged. Any other stream error is rethrown and stops the run as an unexpected error:
+after a download the `.part` is deleted and, with the ledger on, the reservation keeps no outcome,
+which already counts and needs `--allow-repeat`; on adoption the file stays in place with no record.
+A stall works the same way, with its own message and, after a download, a `stalled` outcome.
+_Alternative:_ a new `zip-read` reason. A read error isn't a verdict on the file, so it shouldn't
+reach `judge` or the ledger as one.
 
-**5. Test seams.** `checkFull` takes an optional read-stream factory, defaulting to
-`createReadStream`. `download` in `lib/odp.mjs` and the download action take an optional `check`
-function, defaulting to `checkFull`, in the same way they already take `sleep` and `signals`. The
-signal test's child fixture passes a check that never reads, to prove a SIGTERM ends the run.
+**6. Test seams.** `checkFull` and `hashFile` take an optional `openStream({ path, start, end })`,
+defaulting to `createReadStream`. `download` in `lib/odp.mjs` takes an optional `check`, and the
+download action takes `checkZip` and `hash`, defaulting to the real ones, in the same way they
+already take `sleep` and `signals`. A shared test helper makes a stream that never reads. The
+signal test's child fixture uses it in a check, to prove a SIGTERM ends the run.
 
 **Considered and dropped:** opening the `.part` with a fresh handle only after the write stream has
 fully closed. `save` already awaits its pipeline, and nothing we saw points at an overlap with the

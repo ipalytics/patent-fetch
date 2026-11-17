@@ -18,6 +18,11 @@ part, so a long unattended run can freeze with no way to stop it cleanly.
 - A stalled check of a file found in the store (adoption) stops the run with exit 2, leaves the
   file in place with no record, and reports nothing for that file. It writes nothing to the
   ledger, since adoption sends no request.
+- Adoption's sha256 hash of the saved file reads the whole file again, so it gets the same timeout
+  and the same stop. Its message says hashing stalled.
+- A read error during the zip test (EIO, EMFILE, and so on) no longer counts as a damaged zip. Only
+  bad compressed data does. A read error stops the run as an unexpected error, so a good file is
+  never flagged `bad` or recorded `rejected` because its reader failed.
 - A second Ctrl-C or a SIGTERM ends a zip check at once, even when the check doesn't respond, so
   the abort stage deletes the `.part` and records `aborted` as specified.
 
@@ -34,13 +39,18 @@ None.
 ### Modified Capabilities
 
 - `file-download`: the stall timeout also covers the full zip test, after a download and on
-  adoption; a second SIGINT or a SIGTERM ends a zip check.
+  adoption, and the hash taken on adoption; a second SIGINT or a SIGTERM ends a zip check; a read
+  error during the zip test of a fetched file stops the run instead of rejecting it.
+- `file-stores`: a read error while checking a saved file stops the run instead of flagging the file
+  `bad`.
 - `download-ledger`: a stalled zip check after a download is recorded `stalled`.
 
 ## Impact
 
-- `lib/zip.mjs` (`checkFull` takes a stall time and ends on its own when the check stalls or the
-  signal aborts), `lib/odp.mjs` (a stalled check becomes `stalled`), and `lib/actions/download.mjs`
+- `lib/stall.mjs` (the stall watch, and a helper that runs watched reads and ends them on a stall
+  or abort), `lib/zip.mjs` (`checkFull` takes a stall time and ends on its own when the check
+  stalls or the signal aborts; only zlib errors mean damage), `lib/store/disk.mjs` (`hashFile`
+  takes a signal and a stall time), `lib/odp.mjs` (a stalled check becomes `stalled`), and `lib/actions/download.mjs`
   (the adoption check gets the stall time and the abort signal, and the stop message names the
   check).
 - `docs/downloads.md`: the stall row and the stopping section.

@@ -2,13 +2,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { access, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Readable } from "node:stream";
 import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { ListingQuotaError, download, fetchListing, uriProblem } from "../lib/odp.mjs";
-import { checkFull } from "../lib/zip.mjs";
-import { fakeOdp, fakeTime, listingFile, listingPage, tempDir } from "./helpers.mjs";
+import { fakeOdp, fakeTime, listingFile, listingPage, stuckCheck, tempDir } from "./helpers.mjs";
 import { zipBytes } from "./zips.mjs";
 
 const KEY = "test-key-0123456789";
@@ -352,7 +350,7 @@ describe("download", () => {
    *   fileSize?: number,
    *   signal?: AbortSignal,
    *   stallMs?: number,
-   *   check?: typeof checkFull,
+   *   check?: typeof import("../lib/zip.mjs").checkFull,
    * }} opts
    */
   const fetchOne = async ({
@@ -626,7 +624,7 @@ describe("download", () => {
     const { odp, outcome, kept } = await fetchOne({
       t,
       stallMs: 200,
-      check: (opts) => checkFull({ ...opts, openStream: () => new Readable({ read() {} }) }),
+      check: stuckCheck,
     });
 
     assert.deepEqual(outcome, {

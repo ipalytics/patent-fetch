@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { access, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { Readable } from "node:stream";
 import { describe, test } from "node:test";
 
 import { download, summarize } from "../lib/actions/download.mjs";
+import { hashFile } from "../lib/store/disk.mjs";
 import { writeRecord } from "../lib/store/record.mjs";
 import { checkFull } from "../lib/zip.mjs";
 import {
+  failingStream,
   fakeOdp,
   fakeSignals,
   fakeTime,
@@ -18,6 +19,8 @@ import {
   outcomeRec,
   put,
   reserveRec,
+  stuckCheck,
+  stuckStream,
   tempDir,
 } from "./helpers.mjs";
 import { zipBytes } from "./zips.mjs";
@@ -123,6 +126,7 @@ const odpFor = ({ listed = [], listing, api, signed = { body: ZIP } }) =>
  *   statfs?: () => Promise<{ bavail: number, bsize: number }>,
  *   signals?: ReturnType<typeof fakeSignals>,
  *   checkZip?: typeof checkFull,
+ *   hash?: typeof hashFile,
  * }} opts
  * @returns `events` holds every progress event, in order
  */
@@ -139,6 +143,7 @@ const run = async ({
   statfs = PLENTY,
   signals,
   checkZip,
+  hash,
 }) => {
   t.after(odp.close);
   /** @type {import("../lib/actions/download.mjs").FileResult[]} */
@@ -168,6 +173,7 @@ const run = async ({
     statfs,
     signals,
     checkZip,
+    hash,
   }).catch((/** @type {Error} */ err) => ({ err }));
 
   return {
@@ -183,9 +189,11 @@ const run = async ({
   };
 };
 
-/** A full zip test whose read never produces data, like the one that hung in a real run. */
-/** @type {typeof checkFull} */
-const STUCK = (opts) => checkFull({ ...opts, openStream: () => new Readable({ read() {} }) });
+/** @type {typeof checkFull} A full zip test whose read fails with EIO. */
+const FAILING = (opts) => checkFull({ ...opts, openStream: failingStream });
+
+/** @type {typeof hashFile} A hash whose read never produces data. */
+const STUCK_HASH = (opts) => hashFile({ ...opts, openStream: stuckStream });
 
 /**
  * @param {string} storeDir
@@ -441,7 +449,7 @@ describe("download, ledger off", () => {
       storeDir,
       range: TWO_WEEKS,
       stallTimeout: "1s",
-      checkZip: STUCK,
+      checkZip: stuckCheck,
     });
 
     assert.ok("err" in r.outcome);
@@ -465,7 +473,7 @@ describe("download, ledger off", () => {
       odp: await odpFor({ listed: [{ path: G0102 }] }),
       storeDir,
       stallTimeout: "1s",
-      checkZip: STUCK,
+      checkZip: stuckCheck,
     });
 
     assert.ok("err" in r.outcome);
@@ -476,6 +484,48 @@ describe("download, ledger off", () => {
     );
     assert.deepEqual(r.results, []);
     assert.deepEqual(r.requests, [`api ${LISTING}`, `api ${LISTING}`]);
+    assert.equal(await exists(join(storeDir, storeFile(G0102))), true);
+    assert.equal(await exists(join(storeDir, `${storeFile(G0102)}.json`)), false);
+  });
+
+  test("hashing a saved file that stalls leaves it in place and stops the run", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102, record: false });
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      storeDir,
+      stallTimeout: "1s",
+      hash: STUCK_HASH,
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.name, "StopError");
+    assert.equal(
+      r.outcome.err.message,
+      "ipg240102.zip: hashing stalled, with no data read for 1s; left the file in place and stopped the run; run again to check it again",
+    );
+    assert.deepEqual(r.results, []);
+    assert.equal(await exists(join(storeDir, storeFile(G0102))), true);
+    assert.equal(await exists(join(storeDir, `${storeFile(G0102)}.json`)), false);
+  });
+
+  test("a read error checking a saved file stops the run without flagging it bad", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102, record: false });
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      storeDir,
+      checkZip: FAILING,
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.message, "EIO: i/o error, read");
+    assert.deepEqual(r.results, []);
+    assert.deepEqual(r.warnings, ["ledger off; per-file download quota is not tracked"]);
     assert.equal(await exists(join(storeDir, storeFile(G0102))), true);
     assert.equal(await exists(join(storeDir, `${storeFile(G0102)}.json`)), false);
   });
@@ -857,7 +907,7 @@ describe("download, ledger on", () => {
       ledgerDir: l.root,
       range: TWO_WEEKS,
       stallTimeout: "1s",
-      checkZip: STUCK,
+      checkZip: stuckCheck,
     });
 
     assert.ok("err" in r.outcome);
@@ -894,6 +944,29 @@ describe("download, ledger on", () => {
     assert.ok("err" in next.outcome);
     assert.deepEqual(next.states, ["ipg240102.zip refused needs-allow-repeat"]);
     assert.equal(next.requests.filter((q) => q.startsWith("signed")).length, 0);
+  });
+
+  test("a read error in the zip check isn't rejected: the reservation keeps no outcome", async (t) => {
+    const storeDir = await tempDir();
+    const l = await ledger();
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      storeDir,
+      ledgerDir: l.root,
+      checkZip: FAILING,
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.message, "EIO: i/o error, read");
+    assert.deepEqual(r.results, []);
+    assert.deepEqual(
+      (await l.records()).map((x) => x.result ?? x.type),
+      ["reserve"],
+    );
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+    assert.equal(await exists(join(storeDir, storeFile(G0102))), false);
   });
 
   test("a listing 429 appends a block and stops with no retry", async (t) => {

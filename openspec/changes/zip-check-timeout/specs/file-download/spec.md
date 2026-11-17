@@ -5,8 +5,9 @@
 A download SHALL be abandoned when no response or body data arrives for `--stall-timeout` (default
 `60s`; takes `s`, `m`, or `h`, and must be more than 0 and at most `24h`) on either request. Its `.part` SHALL be
 deleted and the run SHALL stop with exit 2, naming the file and the stall. With the ledger on, the
-outcome is `stalled`. The full zip test SHALL be held to the same limit on data read: a test that reads nothing
-for `--stall-timeout` SHALL stop the run with exit 2, naming the file and the zip check.
+outcome is `stalled`. The full zip test, and the hash of a saved file being adopted, SHALL be held
+to the same limit on data read: one that reads nothing for `--stall-timeout` SHALL stop the run with
+exit 2, naming the file and what stalled.
 
 #### Scenario: Body stops mid-transfer
 
@@ -40,6 +41,13 @@ for `--stall-timeout` SHALL stop the run with exit 2, naming the file and the zi
 - **THEN** the file is left in place with no record, no line is printed for it, stderr names the
   file and says its zip check stalled, nothing is downloaded, and the exit code is 2
 
+#### Scenario: Hash of a saved file stalls
+
+- **WHEN** a file in the store with no record passes its zip test, and the hash for its record
+  reads nothing for longer than `--stall-timeout 1s`
+- **THEN** the file is left in place with no record, no line is printed for it, stderr names the
+  file and says hashing stalled, and the exit code is 2
+
 #### Scenario: Slow but moving check
 
 - **WHEN** a zip test reads data with gaps always shorter than `--stall-timeout`
@@ -71,3 +79,33 @@ running SHALL end promptly on the abort, even when the test has stopped reading.
 
 - **WHEN** a download's zip test has stopped reading, and SIGTERM arrives
 - **THEN** the run ends within a second, the `.part` is gone, and the exit code is 2
+
+### Requirement: Checks on a fetched file
+
+A fetched file SHALL be stored only if it isn't HTML (by `Content-Type` or body), starts with a zip
+signature, matches the listing's `fileSize` in bytes (and `Content-Length`, when the response sends
+one), and passes the full zip test. Otherwise its `.part` SHALL be deleted and the run SHALL stop with exit 2.
+Only bad zip data SHALL fail the zip test: an error reading the `.part` SHALL stop the run as an
+unexpected error, not reject the file.
+
+#### Scenario: Passes
+
+- **WHEN** the fetched bytes match both sizes and pass the zip test
+- **THEN** the file is moved into the store, its record is written, it's reported `downloaded`, and
+  with the ledger on the outcome is `ok`
+
+#### Scenario: HTML page
+
+- **WHEN** the signed URL returns `text/html`
+- **THEN** nothing is stored, with the ledger on the outcome is `html`, and the run exits 2
+
+#### Scenario: Short body
+
+- **WHEN** the body has fewer bytes than the listing's `fileSize`
+- **THEN** nothing is stored, with the ledger on the outcome is `rejected`, and the run exits 2
+
+#### Scenario: Read error during the zip test
+
+- **WHEN** reading the `.part` fails with an I/O error during its zip test
+- **THEN** nothing is stored, the `.part` is gone, stderr starts `patent-fetch: unexpected error:`,
+  with the ledger on the reservation has no outcome, and the run exits 1

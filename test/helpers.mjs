@@ -5,7 +5,10 @@ import { createServer } from "node:http";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
 import { promisify } from "node:util";
+
+import { checkFull } from "../lib/zip.mjs";
 
 const run = promisify(execFile);
 
@@ -301,3 +304,17 @@ export const fakeSignals = () => {
     },
   };
 };
+
+/** @type {import("../lib/stall.mjs").OpenStream} A read that never produces data, as in a real run. */
+export const stuckStream = () => new Readable({ read() {} });
+
+/** @type {import("../lib/stall.mjs").OpenStream} A read that fails with EIO. */
+export const failingStream = () =>
+  new Readable({
+    read() {
+      this.destroy(Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" }));
+    },
+  });
+
+/** @type {typeof checkFull} A full zip test whose reads never produce data. */
+export const stuckCheck = (opts) => checkFull({ ...opts, openStream: stuckStream });

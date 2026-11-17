@@ -8,19 +8,17 @@
 
 /* oxlint-disable no-console -- the test reads stdout and stderr */
 
-import { Readable } from "node:stream";
-
 import { download } from "../../lib/actions/download.mjs";
-import { checkFull } from "../../lib/zip.mjs";
+import { stuckCheck } from "../helpers.mjs";
 
 const [storeDir = "", apiBase = "", to = "2024-01-02", ledgerDir = "", mode = ""] =
   process.argv.slice(2);
 const stuck = mode.startsWith("stuck");
 
-/** @type {typeof checkFull} */
-const stuckCheck = (opts) => {
+/** @type {typeof stuckCheck} */
+const announcedStuckCheck = (opts) => {
   console.error("checking (test)");
-  return checkFull({ ...opts, openStream: () => new Readable({ read() {} }) });
+  return stuckCheck(opts);
 };
 
 try {
@@ -36,7 +34,7 @@ try {
     apiBase,
     onResult: (r) => console.log(JSON.stringify(r)),
     warn: (m) => console.error(m),
-    checkZip: stuck ? stuckCheck : undefined,
+    checkZip: stuck ? announcedStuckCheck : undefined,
   });
 } catch (err) {
   console.error(err instanceof Error ? err.message : String(err));

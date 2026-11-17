@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { checkFull, checkStructure } from "../lib/zip.mjs";
-import { tempDir } from "./helpers.mjs";
+import { failingStream, stuckStream, tempDir } from "./helpers.mjs";
 import { zipBytes } from "./zips.mjs";
 
 const TEXT = "hello patent ".repeat(200);
@@ -156,21 +156,14 @@ describe("checkFull: abort", () => {
 });
 
 describe("checkFull: stall", () => {
-  /** A stream that never produces data, like the stuck read seen in a real run. */
-  const stuck = () => new Readable({ read() {} });
-
-  /**
-   * @param {string} path
-   * @param {{ start: number, end: number }} range
-   * @returns {Readable} the range in 4 chunks, 30 ms apart
-   */
-  const slow = (path, { start, end }) =>
+  /** @type {import("../lib/stall.mjs").OpenStream} The range in 8 chunks, 50 ms apart. */
+  const slow = ({ path, start = 0, end = Infinity }) =>
     Readable.from(
       (async function* () {
         const bytes = (await readFile(path)).subarray(start, end + 1);
-        const step = Math.ceil(bytes.length / 4);
+        const step = Math.ceil(bytes.length / 8);
         for (let at = 0; at < bytes.length; at += step) {
-          await delay(30);
+          await delay(50);
           yield bytes.subarray(at, at + step);
         }
       })(),
@@ -180,8 +173,8 @@ describe("checkFull: stall", () => {
     const path = await fileOf(await deflated());
     const started = performance.now();
 
-    await assert.rejects(checkFull({ path, stallMs: 50, openStream: stuck }), {
-      name: "ZipStallError",
+    await assert.rejects(checkFull({ path, stallMs: 50, openStream: stuckStream }), {
+      name: "StallError",
       message: "zip check stalled, with no data read for 0.05s",
     });
     assert.ok(performance.now() - started < 1000);
@@ -192,16 +185,37 @@ describe("checkFull: stall", () => {
     const controller = new AbortController();
     const started = performance.now();
 
-    const check = checkFull({ path, signal: controller.signal, openStream: stuck });
+    const check = checkFull({ path, signal: controller.signal, openStream: stuckStream });
     setTimeout(() => controller.abort(), 20);
 
     await assert.rejects(check, { name: "AbortError" });
     assert.ok(performance.now() - started < 1000);
   });
 
-  test("a slow but moving read passes", async () => {
+  test("a slow but moving read passes, taking longer than the stall time in all", async () => {
     const path = await fileOf(await zipBytes({ entries: [{ name: "a.txt", data: TEXT }] }));
 
-    assert.deepEqual(await checkFull({ path, stallMs: 50, openStream: slow }), { ok: true });
+    assert.deepEqual(await checkFull({ path, stallMs: 250, openStream: slow }), { ok: true });
+  });
+});
+
+describe("checkFull: read errors", () => {
+  for (const [kind, make] of Object.entries({ stored, deflated })) {
+    test(`a read error in a ${kind} entry is thrown, not reported as damage`, async () => {
+      const path = await fileOf(await make());
+
+      await assert.rejects(checkFull({ path, openStream: failingStream }), {
+        code: "EIO",
+        message: "EIO: i/o error, read",
+      });
+    });
+  }
+
+  test("a read error is thrown with a stall timer running too", async () => {
+    const path = await fileOf(await deflated());
+
+    await assert.rejects(checkFull({ path, stallMs: 1000, openStream: failingStream }), {
+      code: "EIO",
+    });
   });
 });
