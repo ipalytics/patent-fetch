@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { access, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
+import { Readable } from "node:stream";
 import { describe, test } from "node:test";
 
 import { download, summarize } from "../lib/actions/download.mjs";
 import { writeRecord } from "../lib/store/record.mjs";
+import { checkFull } from "../lib/zip.mjs";
 import {
   fakeOdp,
   fakeSignals,
@@ -120,6 +122,7 @@ const odpFor = ({ listed = [], listing, api, signed = { body: ZIP } }) =>
  *   stallTimeout?: string,
  *   statfs?: () => Promise<{ bavail: number, bsize: number }>,
  *   signals?: ReturnType<typeof fakeSignals>,
+ *   checkZip?: typeof checkFull,
  * }} opts
  * @returns `events` holds every progress event, in order
  */
@@ -135,6 +138,7 @@ const run = async ({
   stallTimeout,
   statfs = PLENTY,
   signals,
+  checkZip,
 }) => {
   t.after(odp.close);
   /** @type {import("../lib/actions/download.mjs").FileResult[]} */
@@ -163,6 +167,7 @@ const run = async ({
     now: () => NOW,
     statfs,
     signals,
+    checkZip,
   }).catch((/** @type {Error} */ err) => ({ err }));
 
   return {
@@ -177,6 +182,10 @@ const run = async ({
     requests: odp.requests.map((r) => `${r.server} ${r.url.split("?")[0]}`),
   };
 };
+
+/** A full zip test whose read never produces data, like the one that hung in a real run. */
+/** @type {typeof checkFull} */
+const STUCK = (opts) => checkFull({ ...opts, openStream: () => new Readable({ read() {} }) });
 
 /**
  * @param {string} storeDir
@@ -420,6 +429,55 @@ describe("download, ledger off", () => {
     assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
     assert.equal(await exists(join(storeDir, storeFile(G0102))), false);
     assert.equal(r.requests.filter((q) => q.includes("ipg240109")).length, 0);
+  });
+
+  test("a zip check that stalls after a download: nothing stored, .part gone, run stopped", async (t) => {
+    const storeDir = await tempDir();
+    const odp = await odpFor({ listed: [{ path: G0102 }, { path: G0109 }] });
+
+    const r = await run({
+      t,
+      odp,
+      storeDir,
+      range: TWO_WEEKS,
+      stallTimeout: "1s",
+      checkZip: STUCK,
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.name, "StopError");
+    assert.equal(
+      r.outcome.err.message,
+      "ipg240102.zip: zip check stalled, with no data read for 1s; deleted the partial file and stopped the run; run again to try it again",
+    );
+    assert.deepEqual(r.results, []);
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+    assert.equal(await exists(join(storeDir, storeFile(G0102))), false);
+    assert.equal(r.requests.filter((q) => q.includes("ipg240109")).length, 0);
+  });
+
+  test("a zip check of a saved file that stalls leaves it in place and stops the run", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102, record: false });
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      storeDir,
+      stallTimeout: "1s",
+      checkZip: STUCK,
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.name, "StopError");
+    assert.equal(
+      r.outcome.err.message,
+      "ipg240102.zip: zip check stalled, with no data read for 1s; left the file in place and stopped the run; run again to check it again",
+    );
+    assert.deepEqual(r.results, []);
+    assert.deepEqual(r.requests, [`api ${LISTING}`, `api ${LISTING}`]);
+    assert.equal(await exists(join(storeDir, storeFile(G0102))), true);
+    assert.equal(await exists(join(storeDir, `${storeFile(G0102)}.json`)), false);
   });
 
   test("a body that stops mid-transfer stalls: nothing stored, .part gone, run stopped", async (t) => {
@@ -785,6 +843,57 @@ describe("download, ledger on", () => {
     });
     assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
     assert.equal(r.requests.filter((q) => q.includes("ipg240109")).length, 0);
+  });
+
+  test("a stalled zip check is recorded stalled at the check, and the next run needs --allow-repeat", async (t) => {
+    const storeDir = await tempDir();
+    const l = await ledger();
+    const odp = await odpFor({ listed: [{ path: G0102 }, { path: G0109 }] });
+
+    const r = await run({
+      t,
+      odp,
+      storeDir,
+      ledgerDir: l.root,
+      range: TWO_WEEKS,
+      stallTimeout: "1s",
+      checkZip: STUCK,
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(
+      r.outcome.err.message,
+      "ipg240102.zip: zip check stalled, with no data read for 1s; deleted the partial file and stopped the run; the attempt counts, so pass --allow-repeat to try it again",
+    );
+    const records = await l.records();
+    assert.deepEqual(
+      records.map((x) => x.result ?? x.type),
+      ["reserve", "stalled"],
+    );
+    assert.deepEqual(records[1]?.detail, {
+      apiStatus: 302,
+      url: `${odp.signedBase}/s/${G0102}`,
+      expires: "1",
+      status: 200,
+      bytes: ZIP.length,
+      contentLength: ZIP.length,
+      fileSize: ZIP.length,
+      stage: "check",
+      stallMs: 1000,
+    });
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+
+    const next = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }, { path: G0109 }] }),
+      storeDir,
+      ledgerDir: l.root,
+      range: TWO_WEEKS,
+    });
+
+    assert.ok("err" in next.outcome);
+    assert.deepEqual(next.states, ["ipg240102.zip refused needs-allow-repeat"]);
+    assert.equal(next.requests.filter((q) => q.startsWith("signed")).length, 0);
   });
 
   test("a listing 429 appends a block and stops with no retry", async (t) => {

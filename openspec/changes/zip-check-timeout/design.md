@@ -40,8 +40,9 @@ _Alternative:_ keep `pipeline`'s `signal` and add a timer that aborts it. That's
 so it can't be the fix by itself.
 
 **2. One stall watch, shared.** Move `stallWatch` out of `lib/odp.mjs` into a small module, and
-use it in both places. Give it an `unref`'d timer, so an abandoned check can't keep the process
-alive by itself.
+use it in both places. Its timer stays ref'd while armed. If a stuck check holds no other handle,
+an unref'd timer would let the event loop empty, and the CLI would exit 0 with nothing done.
+`stop()` clears it on every way out, so it never outlives the work.
 
 **3. A stalled check is a `stalled` outcome, with `detail.stage: "check"`.** The existing rule that
 any outcome other than verified success needs `--allow-repeat` already covers it, and status and
