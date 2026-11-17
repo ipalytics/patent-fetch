@@ -160,6 +160,40 @@ describe("ledger lock: taking it", () => {
     await release();
   });
 
+  test("--on-busy wait reports each poll with the holder and the time waited", async () => {
+    const dir = await tempDir();
+    await writeLock({ dir, pid: process.pid });
+    const c = clock("2026-11-14T12:00:00.000Z");
+    /** @type {unknown[]} */
+    const events = [];
+    let polls = 0;
+
+    const release = await acquireLock({
+      dir,
+      host: "a",
+      runId: "new",
+      warn: () => {},
+      onBusy: "wait",
+      waitMaxMs: 60_000,
+      now: c.now,
+      progress: (e) => events.push(e),
+      sleep: async () => {
+        polls++;
+        c.at = polls === 1 ? "2026-11-14T12:00:05.000Z" : "2026-11-14T12:00:10.000Z";
+        if (polls === 2) {
+          await unlink(lockPath({ dir, host: "a" }));
+        }
+      },
+    });
+
+    const holder = `held by ${HOST} pid ${process.pid} since 2026-11-14T10:00:00.000Z (run old)`;
+    assert.deepEqual(events, [
+      { type: "lock-busy", holder, waitedMs: 0, waitMaxMs: 60_000 },
+      { type: "lock-busy", holder, waitedMs: 5000, waitMaxMs: 60_000 },
+    ]);
+    await release();
+  });
+
   test("--on-busy wait gives up after --wait-max", async () => {
     const dir = await tempDir();
     await writeLock({ dir, pid: process.pid });

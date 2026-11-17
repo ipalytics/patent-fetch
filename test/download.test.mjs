@@ -121,6 +121,7 @@ const odpFor = ({ listed = [], listing, api, signed = { body: ZIP } }) =>
  *   statfs?: () => Promise<{ bavail: number, bsize: number }>,
  *   signals?: ReturnType<typeof fakeSignals>,
  * }} opts
+ * @returns `events` holds every progress event, in order
  */
 const run = async ({
   t,
@@ -140,6 +141,8 @@ const run = async ({
   const results = [];
   /** @type {string[]} */
   const warnings = [];
+  /** @type {import("../lib/progress.mjs").ProgressEvent[]} */
+  const events = [];
   const time = fakeTime();
   const outcome = await download({
     ...range,
@@ -153,6 +156,7 @@ const run = async ({
     env,
     onResult: (r) => results.push(r),
     warn: (m) => warnings.push(m),
+    progress: (e) => events.push(e),
     apiBase: odp.apiBase,
     sleep: time.sleep,
     clock: time.now,
@@ -168,6 +172,7 @@ const run = async ({
       r.reason ? `${r.file} ${r.state} ${r.reason}` : `${r.file} ${r.state}`,
     ),
     warnings,
+    events,
     sleeps: time.sleeps,
     requests: odp.requests.map((r) => `${r.server} ${r.url.split("?")[0]}`),
   };
@@ -954,6 +959,99 @@ describe("download --check", () => {
       ["block"],
     );
     assert.deepEqual(await readdir(join(root, "uspto", "default")), ["attempts.a.jsonl"]);
+  });
+});
+
+describe("download progress events", () => {
+  /** The listing events for one page holding one file, fetched with a fake clock. */
+  const LISTING_EVENTS = [
+    { type: "listing-start", product: "PTGRXML" },
+    { type: "listing-page", product: "PTGRXML", offset: 0, files: 1 },
+    { type: "gap", call: "listing", ms: 1000 },
+    { type: "listing-done", product: "PTGRXML", files: 1, pages: 1, ms: 1000 },
+  ];
+
+  /** @param {import("../lib/progress.mjs").ProgressEvent[]} events */
+  const withoutBytes = (events) => events.filter((e) => e.type !== "download-bytes");
+
+  test("one download: the listing, then start, bytes, check, and done", async (t) => {
+    const storeDir = await tempDir();
+
+    const r = await run({ t, odp: await odpFor({ listed: [{ path: G0102 }] }), storeDir });
+
+    assert.deepEqual(withoutBytes(r.events), [
+      { type: "run-start", files: 1, from: "2024-01-02", to: "2024-01-02" },
+      ...LISTING_EVENTS,
+      { type: "download-start", file: "ipg240102.zip", size: ZIP.length },
+      { type: "download-check", file: "ipg240102.zip" },
+      { type: "download-done", file: "ipg240102.zip", bytes: ZIP.length, ms: 0 },
+    ]);
+    const bytes = r.events.filter((e) => e.type === "download-bytes");
+    assert.ok(bytes.length > 0);
+    assert.deepEqual(bytes.at(-1), {
+      type: "download-bytes",
+      file: "ipg240102.zip",
+      bytes: ZIP.length,
+      size: ZIP.length,
+    });
+  });
+
+  test("two downloads: a pacing wait comes between them", async (t) => {
+    const storeDir = await tempDir();
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }, { path: G0109 }] }),
+      storeDir,
+      range: TWO_WEEKS,
+    });
+
+    const gaps = r.events.filter((e) => e.type === "gap" && e.call === "download");
+    assert.deepEqual(gaps, [{ type: "gap", call: "download", ms: 5000 }]);
+  });
+
+  test("an adopted file reports the check before it", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102, record: false });
+
+    const r = await run({ t, odp: await odpFor({ listed: [{ path: G0102 }] }), storeDir });
+
+    assert.deepEqual(r.events, [
+      { type: "run-start", files: 1, from: "2024-01-02", to: "2024-01-02" },
+      ...LISTING_EVENTS,
+      { type: "adopt-check", file: "ipg240102.zip", size: ZIP.length },
+    ]);
+  });
+
+  test("--check reports the listing and the saved-file check, and nothing downloaded", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102, record: false });
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      storeDir,
+      check: true,
+    });
+
+    assert.deepEqual(r.events, [
+      { type: "run-start", files: 1, from: "2024-01-02", to: "2024-01-02" },
+      ...LISTING_EVENTS,
+      { type: "adopt-check", file: "ipg240102.zip", size: ZIP.length },
+    ]);
+  });
+
+  test("a range with no files reports none", async (t) => {
+    const storeDir = await tempDir();
+
+    const r = await run({
+      t,
+      odp: await odpFor({}),
+      storeDir,
+      range: { from: "2024-01-03", to: "2024-01-08" },
+    });
+
+    assert.deepEqual(r.events, [{ type: "run-start", files: 0, from: undefined, to: undefined }]);
   });
 });
 

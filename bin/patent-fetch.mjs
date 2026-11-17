@@ -17,8 +17,12 @@ import { list } from "../lib/actions/list.mjs";
 import { todayUtc } from "../lib/dates.mjs";
 import { StopError, UsageError } from "../lib/errors.mjs";
 import { STALL_MS } from "../lib/odp.mjs";
+import { createReporter } from "../lib/progress.mjs";
 
-/** @typedef {{ type: "string", default?: string } | { type: "boolean", default?: boolean }} Option */
+/**
+ * @typedef {{ type: "string", default?: string, short?: string }
+ *   | { type: "boolean", default?: boolean, short?: string }} Option
+ */
 /** @typedef {Record<string, string | boolean | undefined>} Values */
 
 /**
@@ -239,6 +243,8 @@ Options:
       "allow-repeat": { type: "boolean" },
       "on-busy": { type: "string", default: "stop" },
       "wait-max": { type: "string", default: "30m" },
+      quiet: { type: "boolean", short: "q" },
+      verbose: { type: "boolean", short: "v" },
     },
     help: `Usage: patent-fetch download [options]
 
@@ -247,9 +253,10 @@ Files already held are checked, not fetched. A held file with no record (such as
 the ODP website) is checked against ODP's listing and adopted. A bad or changed file is flagged and
 left alone, never downloaded again.
 
-Prints one JSON line per file on stdout, and a summary on stderr. Exits 0 when every file is held,
-adopted, or downloaded, and 2 otherwise. Needs USPTO_API_KEY, except with --check when every file
-in range has a record.
+Prints one JSON line per file on stdout. Progress goes to stderr, ending with a summary and the run
+time: on a terminal, one live line for the download in flight; otherwise a line every 30 s. Exits
+0 when every file is held, adopted, or downloaded, and 2 otherwise. Needs USPTO_API_KEY, except
+with --check when every file in range has a record.
 
 Range:
   --type <grant|application>  File type (default: grant)
@@ -281,8 +288,21 @@ Ledger:
   --on-busy <stop|wait>       When another run holds the lock (default: stop)
   --wait-max <time>           Longest wait with --on-busy wait, such as 90s, 30m, or 2h
                               (default: 30m)
+
+Output:
+  -q, --quiet                 Print only warnings, errors, and the summary
+  -v, --verbose               Also print each listing page, pacing wait, and lock poll
   -h, --help                  Show this help`,
     run: async ({ values }) => {
+      if (values.quiet === true && values.verbose === true) {
+        throw new UsageError("--quiet: can't be used with --verbose");
+      }
+
+      const reporter = createReporter({
+        out: process.stdout,
+        err: process.stderr,
+        level: values.quiet === true ? "quiet" : values.verbose === true ? "verbose" : "default",
+      });
       /** @type {import("../lib/actions/download.mjs").FileState[]} */
       const states = [];
       let started = false;
@@ -309,16 +329,17 @@ Ledger:
           env: process.env,
           onResult: (result) => {
             states.push(result.state);
-            console.log(JSON.stringify(result));
+            reporter.result(result);
           },
-          warn,
+          warn: reporter.warn,
+          progress: reporter.progress,
         });
         started = true;
 
         return complete ? 0 : 2;
       } finally {
         if (started || states.length > 0) {
-          warn(summarize(states));
+          reporter.summary(summarize(states));
         }
       }
     },
