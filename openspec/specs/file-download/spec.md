@@ -138,6 +138,8 @@ run SHALL go on and exit 2 at the end.
 A fetched file SHALL be stored only if it isn't HTML (by `Content-Type` or body), starts with a zip
 signature, matches the listing's `fileSize` in bytes (and `Content-Length`, when the response sends
 one), and passes the full zip test. Otherwise its `.part` SHALL be deleted and the run SHALL stop with exit 2.
+Only bad zip data SHALL fail the zip test: an error reading the `.part` SHALL stop the run as an
+unexpected error, not reject the file.
 
 #### Scenario: Passes
 
@@ -154,6 +156,12 @@ one), and passes the full zip test. Otherwise its `.part` SHALL be deleted and t
 
 - **WHEN** the body has fewer bytes than the listing's `fileSize`
 - **THEN** nothing is stored, with the ledger on the outcome is `rejected`, and the run exits 2
+
+#### Scenario: Read error during the zip test
+
+- **WHEN** reading the `.part` fails with an I/O error during its zip test
+- **THEN** nothing is stored, the `.part` is gone, stderr starts `patent-fetch: unexpected error:`,
+  with the ledger on the reservation has no outcome, and the run exits 1
 
 ### Requirement: HTTP errors on a download
 
@@ -200,7 +208,8 @@ Ctrl-C aborts them.
 
 A second SIGINT, or any SIGTERM, during a download run SHALL abort every download in flight, delete
 their `.part` files, and exit 2, with or without the ledger. A SIGINT within 1 s of the previous one SHALL
-count as the same one, since a wrapper process can deliver one keypress twice.
+count as the same one, since a wrapper process can deliver one keypress twice. A download whose zip test is
+running SHALL end promptly on the abort, even when the test has stopped reading.
 
 #### Scenario: Two Ctrl-Cs, ledger off
 
@@ -216,6 +225,11 @@ count as the same one, since a wrapper process can deliver one keypress twice.
 
 - **WHEN** two SIGINTs arrive 100 ms apart mid-download
 - **THEN** the download finishes as for one SIGINT
+
+#### Scenario: Abort during a stuck zip check
+
+- **WHEN** a download's zip test has stopped reading, and SIGTERM arrives
+- **THEN** the run ends within a second, the `.part` is gone, and the exit code is 2
 
 ### Requirement: Exit at once on the last signal
 
@@ -252,24 +266,56 @@ outcome is `stalled`.
 - **THEN** stderr starts `patent-fetch: --stall-timeout:`, nothing is requested, and the exit code
   is 1
 
+### Requirement: Stalled checks
+
+The full zip test, and the hash of a saved file being adopted, SHALL be held to `--stall-timeout`
+on data read: one that reads nothing for that long SHALL stop the run with exit 2, naming the file
+and what stalled.
+
+#### Scenario: Zip check stalls after a download
+
+- **WHEN** a download completes and its zip test then reads nothing for longer than
+  `--stall-timeout 1s`
+- **THEN** nothing is stored, the `.part` is gone, no line is printed for that file, stderr names
+  the file and says its zip check stalled, and the exit code is 2
+
+#### Scenario: Zip check of a saved file stalls
+
+- **WHEN** a file in the store with no record matches the listing's size, and its zip test reads
+  nothing for longer than `--stall-timeout 1s`
+- **THEN** the file is left in place with no record, no line is printed for it, stderr names the
+  file and says its zip check stalled, nothing is downloaded, and the exit code is 2
+
+#### Scenario: Hash of a saved file stalls
+
+- **WHEN** a file in the store with no record passes its zip test, and the hash for its record
+  reads nothing for longer than `--stall-timeout 1s`
+- **THEN** the file is left in place with no record, no line is printed for it, stderr names the
+  file and says hashing stalled, and the exit code is 2
+
+#### Scenario: Slow but moving check
+
+- **WHEN** a zip test reads data with gaps always shorter than `--stall-timeout`
+- **THEN** the check completes, however long it takes in all
+
 ### Requirement: Per-file results
 
 Each file SHALL produce one JSON line on stdout when it's resolved, with `date`, `product`, `file`,
-`path` (relative to the store directory), `state`, and `reason` when there is one. `state` is one of
-`held`, `adopted`, `downloaded`, `missing`, `adoptable`, `bad`, `refused`, or `skipped`. A one-line
-summary of counts by state, ending with the run's total time, SHALL go to stderr, including when
-the run stops.
+`path` (relative to the store directory), `state`, `reason` when there is one, and `at`, the UTC
+time it resolved as `YYYY-MM-DDTHH:mm:ss.sssZ`. `state` is one of `held`, `adopted`, `downloaded`,
+`missing`, `adoptable`, `bad`, `refused`, or `skipped`. A one-line summary of counts by state, ending
+with the run's total time, SHALL go to stderr, including when the run stops.
 
 #### Scenario: A downloaded file
 
-- **WHEN** `ipg240102.zip` is downloaded
+- **WHEN** `ipg240102.zip` is downloaded and stored at 2026-11-17 21:48:40.123 UTC
 - **THEN** stdout gains
-  `{"date":"2024-01-02","product":"PTGRXML","file":"ipg240102.zip","path":"uspto/ptgrxml/2024/ipg240102.zip","state":"downloaded"}`
+  `{"date":"2024-01-02","product":"PTGRXML","file":"ipg240102.zip","path":"uspto/ptgrxml/2024/ipg240102.zip","state":"downloaded","at":"2026-11-17T21:48:40.123Z"}`
 
 #### Scenario: A refused file
 
 - **WHEN** the ledger refuses a file for `quota-cap`
-- **THEN** its line has `state` `refused` and `reason` `quota-cap`
+- **THEN** its line has `state` `refused`, `reason` `quota-cap`, and an `at`
 
 #### Scenario: Summary with time
 
@@ -417,3 +463,37 @@ pacing wait, and each lock poll. Passing both SHALL be a usage error starting `-
 
 - **WHEN** the user runs `patent-fetch download --year 2024 --quiet --verbose`
 - **THEN** stderr has an error starting `--quiet:`, nothing is requested, and the exit code is 1
+
+### Requirement: Timestamps on stderr
+
+`download` SHALL take `--timestamps`. With it, every line the run prints to stderr SHALL start with
+the UTC time to the second, as `YYYY-MM-DDTHH:mm:ssZ`, and a space, before `patent-fetch: `. That
+includes progress lines, warnings, the summary, and a final stop or error line. The live line on a
+terminal SHALL NOT be stamped. Without the flag, stderr SHALL be unchanged.
+
+#### Scenario: Download start in a log
+
+- **WHEN** a run with `--timestamps` starts downloading `ipg180628.zip` (139 MB) at
+  2026-11-17 21:48:27.9 UTC
+- **THEN** stderr has `2026-11-17T21:48:27Z patent-fetch: ipg180628.zip: downloading 139 MB`
+
+#### Scenario: Summary
+
+- **WHEN** a run with `--timestamps` holds 50 files, taking 2 seconds, and ends at
+  2026-11-17 21:50:00 UTC
+- **THEN** the last stderr line is `2026-11-17T21:50:00Z patent-fetch: 50 held in 2s`
+
+#### Scenario: Stop line
+
+- **WHEN** a run with `--timestamps` stops on a stalled download
+- **THEN** its last stderr line starts with a timestamp, then `patent-fetch: `, and the exit code is 2
+
+#### Scenario: Live line
+
+- **WHEN** a run with `--timestamps` has stderr on a terminal and a download is in flight
+- **THEN** the live line has no timestamp, and the lines printed above it do
+
+#### Scenario: Without the flag
+
+- **WHEN** a run has no `--timestamps`
+- **THEN** every stderr line starts with `patent-fetch: `
