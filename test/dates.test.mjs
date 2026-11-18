@@ -10,6 +10,7 @@ import {
   parseBound,
   parseDuration,
   resetWeek,
+  secondTimestamp,
   weekday,
   yearWindowStart,
 } from "../lib/dates.mjs";
@@ -116,6 +117,10 @@ describe("dates: timestamps and durations", () => {
     ]) {
       assert.equal(isTimestamp(value), false, String(value));
     }
+  });
+
+  test("secondTimestamp cuts the milliseconds", () => {
+    assert.equal(secondTimestamp("2026-11-17T21:48:40.123Z"), "2026-11-17T21:48:40Z");
   });
 
   test("compactTimestamp", () => {

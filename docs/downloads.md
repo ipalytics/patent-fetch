@@ -62,11 +62,12 @@ stderr (see [Progress](#progress)):
   "product": "PTGRXML",
   "file": "ipg240102.zip",
   "path": "uspto/ptgrxml/2024/ipg240102.zip",
-  "state": "downloaded"
+  "state": "downloaded",
+  "at": "2026-11-17T21:48:40.123Z"
 }
 ```
 
-`reason` is added when there is one.
+`reason` is added before `at` when there is one. `at` is the UTC time the file resolved.
 
 | State        | Meaning                                                                    |
 | ------------ | -------------------------------------------------------------------------- |
@@ -165,6 +166,17 @@ only on a terminal, so `> out.jsonl` or `| jq` always gets plain JSON lines.
 `-q, --quiet` prints only warnings, errors, stop messages, and the summary, with no live line.
 `-v, --verbose` adds each listing page, each pacing wait, and each lock poll. Both together are a
 usage error.
+
+`--timestamps` starts every stderr line with the UTC time to the second, such as:
+
+```
+2026-11-17T21:48:27Z patent-fetch: ipg180628.zip: downloading 139 MB
+```
+
+It covers progress lines, warnings, the summary, and a final stop or error line, but not the live
+line on a terminal. It suits a run logged to a file (`2> run.log`), where it shows when a stall
+began or how fast the run is going. Without it, stderr is unchanged. Each line on stdout always
+ends with `at`, whatever the flag.
 
 ## Stopping and resuming a run
 

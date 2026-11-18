@@ -14,10 +14,10 @@ import {
 } from "../lib/actions/ledger.mjs";
 import { download, summarize } from "../lib/actions/download.mjs";
 import { list } from "../lib/actions/list.mjs";
-import { todayUtc } from "../lib/dates.mjs";
+import { nowUtc, todayUtc } from "../lib/dates.mjs";
 import { StopError, UsageError } from "../lib/errors.mjs";
 import { STALL_MS } from "../lib/odp.mjs";
-import { createReporter, formatLine, supportsColor } from "../lib/progress.mjs";
+import { createReporter, formatLine, formatStamp, supportsColor } from "../lib/progress.mjs";
 
 /**
  * @typedef {{ type: "string", default?: string, short?: string }
@@ -39,8 +39,12 @@ import { createReporter, formatLine, supportsColor } from "../lib/progress.mjs";
  * @property {Record<string, Option>} [options]
  * @property {Positional[]} [positionals]
  * @property {Command[]} [subcommands] a command with subcommands has no `run` of its own
- * @property {(opts: { values: Values, positionals: string[] }) => Promise<number | void>} [run]
- *   resolves to an exit code, or nothing for 0
+ * @property {(opts: {
+ *   values: Values,
+ *   positionals: string[],
+ *   now: () => string,
+ * }) => Promise<number | void>} [run] resolves to an exit code, or nothing for 0. `now` is the
+ *   wall clock that error stamps also use.
  */
 
 /**
@@ -246,6 +250,7 @@ Options:
       "wait-max": { type: "string", default: "30m" },
       quiet: { type: "boolean", short: "q" },
       verbose: { type: "boolean", short: "v" },
+      timestamps: { type: "boolean" },
     },
     help: `Usage: patent-fetch download [options]
 
@@ -254,10 +259,10 @@ Files already held are checked, not fetched. A held file with no record (such as
 the ODP website) is checked against ODP's listing and adopted. A bad or changed file is flagged and
 left alone, never downloaded again.
 
-Prints one JSON line per file on stdout. Progress goes to stderr, ending with a summary and the run
-time: on a terminal, one live line for the download in flight; otherwise a line every 30 s. Exits
-0 when every file is held, adopted, or downloaded, and 2 otherwise. Needs USPTO_API_KEY, except
-with --check when every file in range has a record.
+Prints one JSON line per file on stdout, ending with "at", the UTC time it resolved. Progress goes
+to stderr, ending with a summary and the run time: on a terminal, one live line for the download in
+flight; otherwise a line every 30 s. Exits 0 when every file is held, adopted, or downloaded, and 2
+otherwise. Needs USPTO_API_KEY, except with --check when every file in range has a record.
 
 Range:
   --type <grant|application>  File type (default: grant)
@@ -293,8 +298,10 @@ Ledger:
 Output:
   -q, --quiet                 Print only warnings, errors, and the summary
   -v, --verbose               Also print each listing page, pacing wait, and lock poll
+  --timestamps                Start each stderr line with the UTC time, such as
+                              2026-11-17T21:48:40Z, except the live line
   -h, --help                  Show this help`,
-    run: async ({ values }) => {
+    run: async ({ values, now }) => {
       if (values.quiet === true && values.verbose === true) {
         throw new UsageError("--quiet: can't be used with --verbose");
       }
@@ -303,6 +310,8 @@ Output:
         out: process.stdout,
         err: process.stderr,
         level: values.quiet === true ? "quiet" : values.verbose === true ? "verbose" : "default",
+        now,
+        timestamps: values.timestamps === true,
         color: {
           // Results are colored only for a person at a terminal. FORCE_COLOR alone doesn't, so
           // stdout piped or redirected anywhere is always plain JSON lines.
@@ -407,10 +416,10 @@ const isParseArgsError = (err) =>
 const isHelp = (arg) => arg === "--help" || arg === "-h";
 
 /**
- * @param {string[]} argv
+ * @param {{ argv: string[], now?: () => string }} opts `now` is the wall clock for stamps
  * @returns {Promise<number>} exit code
  */
-const main = async (argv) => {
+const main = async ({ argv, now = nowUtc }) => {
   const [name, ...rest] = argv;
   if (name !== undefined && isHelp(name)) {
     console.log(USAGE);
@@ -444,43 +453,61 @@ const main = async (argv) => {
     args = subArgs;
   }
 
-  const { values, positionals } = parseArgs({
-    args,
-    options: { ...command.options, help: { type: "boolean", short: "h" } },
-    strict: true,
-    allowPositionals: Boolean(command.positionals),
-  });
-  const { help, ...flags } = values;
-  if (help) {
-    console.log(command.help);
-    return 0;
+  // Read from the raw args, so a parse error in a --timestamps run is stamped too.
+  const stamp = command.options?.timestamps !== undefined && args.includes("--timestamps");
+  try {
+    const { values, positionals } = parseArgs({
+      args,
+      options: { ...command.options, help: { type: "boolean", short: "h" } },
+      strict: true,
+      allowPositionals: Boolean(command.positionals),
+    });
+    const { help, ...flags } = values;
+    if (help) {
+      console.log(command.help);
+      return 0;
+    }
+
+    checkPositionals({ command: label, declared: command.positionals, given: positionals });
+
+    return (await command.run?.({ values: flags, positionals, now })) ?? 0;
+  } catch (err) {
+    return printError({ err, at: stamp ? now() : undefined });
   }
+};
 
-  checkPositionals({ command: label, declared: command.positionals, given: positionals });
+/**
+ * Print an error as one stderr line.
+ *
+ * @param {{ err: unknown, at?: string }} opts `at` is a timestamp to put in front, to the second
+ * @returns {number} the exit code: 2 for a stop, else 1
+ */
+const printError = ({ err, at }) => {
+  const stop = err instanceof StopError;
+  const usage = err instanceof UsageError || isParseArgsError(err);
+  const color = supportsColor(process.stderr);
+  // parseArgs adds a hint about positionals after the first sentence; keep the sentence.
+  const message = (err instanceof Error ? err.message : String(err)).replace(
+    /\. To specify a positional argument.*$/s,
+    "",
+  );
+  const line = formatLine({
+    message: `${stop || usage ? "" : "unexpected error: "}${message.split("\n")[0]}`,
+    format: "red",
+    color,
+  });
+  console.error(`${at === undefined ? "" : formatStamp({ at, color })}${line}`);
 
-  return (await command.run?.({ values: flags, positionals })) ?? 0;
+  return stop ? 2 : 1;
 };
 
 if (import.meta.main) {
-  main(process.argv.slice(2))
+  main({ argv: process.argv.slice(2) })
     .then((code) => {
       process.exitCode = code;
     })
     .catch((err) => {
-      const stop = err instanceof StopError;
-      const usage = err instanceof UsageError || isParseArgsError(err);
-      // parseArgs adds a hint about positionals after the first sentence; keep the sentence.
-      const message = (err instanceof Error ? err.message : String(err)).replace(
-        /\. To specify a positional argument.*$/s,
-        "",
-      );
-      console.error(
-        formatLine({
-          message: `${stop || usage ? "" : "unexpected error: "}${message.split("\n")[0]}`,
-          format: "red",
-          color: supportsColor(process.stderr),
-        }),
-      );
-      process.exitCode = stop ? 2 : 1;
+      // main prints its own errors; this catches only a failure while printing one.
+      process.exitCode = printError({ err });
     });
 }

@@ -7,7 +7,7 @@ writes a JSON line to stdout, and `warn`, `progress`, and `summary` write `paten
 stderr. The reporter's `clock` is `performance.now()`, a monotonic clock used for durations, so it
 can't give wall times. The one stderr line printed outside the reporter is the final error or stop
 line. The `.catch` on `main` in `bin/patent-fetch.mjs` prints it, and it can't see the command's
-flags. `lib/dates.mjs` already has `nowUtc()`, which returns the ledger's `YYYY-MM-DDTHH:mm:ss.sssZ`
+flags, so `main` takes over printing it (§4). `lib/dates.mjs` already has `nowUtc()`, which returns the ledger's `YYYY-MM-DDTHH:mm:ss.sssZ`
 form.
 
 ## Goals / Non-Goals
@@ -42,11 +42,11 @@ which is exactly when overnight logs get read.
 `<stamp> ` in front, dim when stderr has color. The live line is drawn by `draw()`, which doesn't
 stamp, so a live line never shows one.
 
-**4. Errors from a stamped run are printed with a stamp.** `main` catches errors thrown by a
-command's `run` and prints them with a shared `printError({ err, stamp })`. When the command was
-given `--timestamps`, `stamp` is the current time. Errors raised before `run`, such as usage and
-parse errors, still go through the `.catch` on `main`, unstamped, through the same helper. Exit
-codes don't change.
+**4. Errors from a stamped run are printed with a stamp.** `main` catches every error from parsing
+through `run` and prints it with one `printError({ err, at })`. `main` takes the wall clock `now`
+and passes it to `run`, which gives it to the reporter, so error stamps and line stamps share one
+clock. Whether to stamp is read from the raw args (the command takes `--timestamps` and the args
+include it), so a parse error such as an unknown flag is stamped too. Exit codes don't change.
 _Alternative:_ have the download command catch its own errors and print them through the reporter.
 That duplicates the exit-code mapping that lives in `main`.
 

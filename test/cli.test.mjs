@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { promisify } from "node:util";
 
+import { isTimestamp } from "../lib/dates.mjs";
 import { writeRecord } from "../lib/store/record.mjs";
 import { BIN, cliWith, put, tempDir } from "./helpers.mjs";
 import { zipBytes } from "./zips.mjs";
@@ -13,6 +14,22 @@ const run = promisify(execFile);
 
 /** @param {...string} args */
 const cli = (...args) => cliWith({}, ...args);
+
+/** A regex source for the start of a `--timestamps` stderr line, to the `patent-fetch: ` prefix. */
+const STAMPED = String.raw`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z patent-fetch: `;
+
+/**
+ * @param {string} help
+ * @returns {number[]} each distinct column where an option's description starts
+ */
+const descriptionColumns = (help) => [
+  ...new Set(
+    help
+      .split("\n")
+      .map((line) => /^ {2}-.*? {2,}(?=\S)/.exec(line)?.[0].length)
+      .filter((column) => column !== undefined),
+  ),
+];
 
 describe("cli: help and usage", () => {
   test("no subcommand prints usage to stderr and exits 1", async () => {
@@ -49,6 +66,7 @@ describe("cli: help and usage", () => {
     }
     assert.match(stdout, /default: grant/);
     assert.match(stdout, /default: US/);
+    assert.deepEqual(descriptionColumns(stdout), [30]);
   });
 
   test("ledger with no subcommand prints its usage to stderr and exits 1", async () => {
@@ -240,9 +258,11 @@ describe("cli: download", () => {
       "--allow-repeat",
       "-q, --quiet",
       "-v, --verbose",
+      "--timestamps",
     ]) {
       assert.match(stdout, new RegExp(`^ {2}${flag} `, "m"));
     }
+    assert.deepEqual(descriptionColumns(stdout), [30]);
   });
 
   test("no store dir is a usage error, before anything else", async () => {
@@ -361,14 +381,35 @@ describe("cli: download", () => {
       "2024-01-09",
     );
 
+    assert.equal(code, 0);
+
+    // `at` is the last key, and the one value that changes from run to run.
+    const results = stdout
+      .trimEnd()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    for (const result of results) {
+      assert.equal(Object.keys(result).at(-1), "at");
+      assert.ok(isTimestamp(result.at));
+    }
     assert.deepEqual(
-      { code, stdout },
-      {
-        code: 0,
-        stdout:
-          '{"date":"2024-01-02","product":"PTGRXML","file":"ipg240102.zip","path":"uspto/ptgrxml/2024/ipg240102.zip","state":"held"}\n' +
-          '{"date":"2024-01-09","product":"PTGRXML","file":"ipg240109.zip","path":"uspto/ptgrxml/2024/ipg240109.zip","state":"held"}\n',
-      },
+      results.map(({ at: _at, ...rest }) => rest),
+      [
+        {
+          date: "2024-01-02",
+          product: "PTGRXML",
+          file: "ipg240102.zip",
+          path: "uspto/ptgrxml/2024/ipg240102.zip",
+          state: "held",
+        },
+        {
+          date: "2024-01-09",
+          product: "PTGRXML",
+          file: "ipg240109.zip",
+          path: "uspto/ptgrxml/2024/ipg240109.zip",
+          state: "held",
+        },
+      ],
     );
     assert.match(
       stderr,
@@ -416,6 +457,92 @@ describe("cli: download", () => {
       ["held", "held"],
     );
     assert.equal(stderr.includes("\x1b["), true);
+  });
+
+  test("--timestamps stamps every stderr line, and leaves stdout alone", async () => {
+    const dir = await heldStore();
+    const { code, stdout, stderr } = await cliWith(
+      { PATENT_FETCH_STORE_DIR: dir },
+      "download",
+      "--check",
+      "--timestamps",
+      "--from",
+      "2024-01-02",
+      "--to",
+      "2024-01-09",
+    );
+
+    assert.equal(code, 0);
+    assert.match(stderr, new RegExp(`^(${STAMPED}.*\n){2}$`));
+    // Each stdout line is still a whole JSON result, with no stamp in front.
+    assert.deepEqual(
+      stdout
+        .trimEnd()
+        .split("\n")
+        .map((l) => JSON.parse(l).file),
+      ["ipg240102.zip", "ipg240109.zip"],
+    );
+  });
+
+  test("--timestamps stamps a parse error", async () => {
+    const { code, stdout, stderr } = await cli("download", "--timestamps", "--frm", "2024");
+
+    assert.equal(code, 1);
+    assert.equal(stdout, "");
+    assert.match(stderr, new RegExp(`^${STAMPED}Unknown option '--frm'\n$`));
+  });
+
+  test("--timestamps stamps a stop line that exits 2", async () => {
+    const dir = await tempDir();
+    await mkdir(join(dir, "uspto", "ptgrxml", "2024", "ipg240102.zip"), { recursive: true });
+    const { code, stdout, stderr } = await cliWith(
+      { PATENT_FETCH_STORE_DIR: dir },
+      "download",
+      "--check",
+      "--timestamps",
+      "--from",
+      "2024-01-02",
+      "--to",
+      "2024-01-02",
+    );
+
+    assert.equal(code, 2);
+    assert.equal(stdout, "");
+    assert.match(stderr, new RegExp(`^(${STAMPED}.*\n){2}$`));
+    assert.match(stderr.trimEnd().split("\n").at(-1) ?? "", /: not a regular file; move it aside/);
+  });
+
+  test("a usage error from a --timestamps run is stamped, and exits 1", async () => {
+    const dir = await tempDir();
+    const { code, stderr } = await cli(
+      "download",
+      "--timestamps",
+      "-q",
+      "-v",
+      "--check",
+      "--store-dir",
+      dir,
+    );
+
+    assert.equal(code, 1);
+    assert.match(stderr, new RegExp(`^${STAMPED}--quiet: can't be used with --verbose\n$`));
+  });
+
+  test("without --timestamps, every stderr line starts patent-fetch:", async () => {
+    const dir = await tempDir();
+    await mkdir(join(dir, "uspto", "ptgrxml", "2024", "ipg240102.zip"), { recursive: true });
+    const { code, stderr } = await cliWith(
+      { PATENT_FETCH_STORE_DIR: dir },
+      "download",
+      "--check",
+      "--from",
+      "2024-01-02",
+      "--to",
+      "2024-01-02",
+    );
+
+    assert.equal(code, 2);
+    assert.match(stderr, /^(patent-fetch: .*\n){2}$/);
   });
 
   test("--quiet and --verbose together are a usage error starting --quiet:", async () => {
