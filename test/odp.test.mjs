@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { ListingQuotaError, download, fetchListing, uriProblem } from "../lib/odp.mjs";
-import { fakeOdp, fakeTime, listingFile, listingPage, tempDir } from "./helpers.mjs";
+import { fakeOdp, fakeTime, listingFile, listingPage, stuckCheck, tempDir } from "./helpers.mjs";
 import { zipBytes } from "./zips.mjs";
 
 const KEY = "test-key-0123456789";
@@ -350,6 +350,7 @@ describe("download", () => {
    *   fileSize?: number,
    *   signal?: AbortSignal,
    *   stallMs?: number,
+   *   check?: typeof import("../lib/zip.mjs").checkFull,
    * }} opts
    */
   const fetchOne = async ({
@@ -362,6 +363,7 @@ describe("download", () => {
     fileSize = ZIP.length,
     signal,
     stallMs,
+    check,
   }) => {
     /** @type {import("../lib/progress.mjs").ProgressEvent[]} */
     const events = [];
@@ -381,6 +383,7 @@ describe("download", () => {
       stallMs,
       file: "ipg240102.zip",
       progress: (e) => events.push(e),
+      check,
     });
 
     const text = JSON.stringify(outcome.detail);
@@ -611,6 +614,30 @@ describe("download", () => {
         status: 200,
         leg: "signed",
         bytes: 100,
+        stallMs: 200,
+      },
+    });
+    assert.equal(kept, false);
+  });
+
+  test("a zip check that reads nothing is stalled at the check, and deletes the .part", async (t) => {
+    const { odp, outcome, kept } = await fetchOne({
+      t,
+      stallMs: 200,
+      check: stuckCheck,
+    });
+
+    assert.deepEqual(outcome, {
+      result: "stalled",
+      detail: {
+        apiStatus: 302,
+        url: `${odp.signedBase}${SIGNED_PATH}`,
+        expires: "1700000000",
+        status: 200,
+        bytes: ZIP.length,
+        contentLength: ZIP.length,
+        fileSize: ZIP.length,
+        stage: "check",
         stallMs: 200,
       },
     });
