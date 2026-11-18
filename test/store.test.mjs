@@ -3,10 +3,10 @@ import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 
-import { probe } from "../lib/store/disk.mjs";
+import { hashFile, probe } from "../lib/store/disk.mjs";
 import { recordPath, storePath } from "../lib/store/layout.mjs";
 import { readRecord, recordProblem, writeRecord } from "../lib/store/record.mjs";
-import { put, tempDir } from "./helpers.mjs";
+import { put, stuckStream, tempDir } from "./helpers.mjs";
 import { zipBytes } from "./zips.mjs";
 
 const SHA = "a".repeat(64);
@@ -276,5 +276,36 @@ describe("probe", () => {
       result.recordError,
       process.getuid?.() === 0 ? 'missing "v"' : "unreadable: EACCES",
     );
+  });
+});
+
+describe("hashFile", () => {
+  const HELLO_SHA = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+  test("hashes the whole file as lowercase hex sha256", async () => {
+    const path = join(await tempDir(), "a.txt");
+    await writeFile(path, "hello");
+
+    assert.equal(await hashFile({ path }), HELLO_SHA);
+    assert.equal(await hashFile({ path, stallMs: 1000 }), HELLO_SHA);
+  });
+
+  test("a read that never produces data rejects as a stall", async () => {
+    const started = performance.now();
+
+    await assert.rejects(hashFile({ path: "unused", stallMs: 50, openStream: stuckStream }), {
+      name: "StallError",
+      message: "hashing stalled, with no data read for 0.05s",
+    });
+    assert.ok(performance.now() - started < 1000);
+  });
+
+  test("an abort ends a read that never produces data", async () => {
+    const controller = new AbortController();
+
+    const hash = hashFile({ path: "unused", signal: controller.signal, openStream: stuckStream });
+    setTimeout(() => controller.abort(), 20);
+
+    await assert.rejects(hash, { name: "AbortError" });
   });
 });

@@ -47,12 +47,13 @@ const twoFiles = ({ zip, first }) =>
   }));
 
 /**
- * Start a download run of both files, with the ledger off unless `ledgerDir` is given.
+ * Start a download run of both files, with the ledger off unless `ledgerDir` is given. `mode` is
+ * the child's: `stuck` or `stuck-1s` for a zip test that never reads.
  *
- * @param {{ storeDir: string, apiBase: string, ledgerDir?: string }} opts
+ * @param {{ storeDir: string, apiBase: string, ledgerDir?: string, mode?: string }} opts
  */
-const startChild = ({ storeDir, apiBase, ledgerDir }) => {
-  const args = [CHILD, storeDir, apiBase, "2024-01-09", ...(ledgerDir ? [ledgerDir] : [])];
+const startChild = ({ storeDir, apiBase, ledgerDir, mode }) => {
+  const args = [CHILD, storeDir, apiBase, "2024-01-09", ledgerDir ?? "", ...(mode ? [mode] : [])];
   const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
   const out = { stdout: "", stderr: "" };
   child.stdout.on("data", (d) => {
@@ -254,5 +255,65 @@ describe("download: abort on a second SIGINT or on SIGTERM", () => {
     assert.equal(out.stderr, `${LEDGER_OFF}interrupted by SIGTERM; stopped the run\n`);
     assert.equal(out.stdout, "");
     assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+  });
+});
+
+describe("download: a stuck zip check", () => {
+  test("SIGTERM during a check that never reads ends the run within a second", async (t) => {
+    const { zip, storeDir } = await setup();
+    const odp = await twoFiles({ zip, first: { body: zip } });
+    t.after(odp.close);
+    const ledgerDir = await tempDir();
+    const attempts = join(ledgerDir, "uspto", "default", "attempts.a.jsonl");
+    await put({ path: attempts, text: "" });
+    const { child, out, exited } = startChild({
+      storeDir,
+      apiBase: odp.apiBase,
+      ledgerDir,
+      mode: "stuck",
+    });
+    await waitFor(() => out.stderr.includes("checking (test)"));
+
+    const started = performance.now();
+    child.kill("SIGTERM");
+    const [code] = await exited;
+
+    assert.ok(performance.now() - started < 1000);
+    assert.equal(code, 2);
+    assert.equal(
+      out.stderr,
+      "checking (test)\ninterrupted by SIGTERM; recorded PTGRXML/ipg240102.zip as aborted\n",
+    );
+    assert.equal(out.stdout, "");
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+    const records = (await readFile(attempts, "utf8"))
+      .trimEnd()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.deepEqual(
+      records.map((r) => [r.type, r.result]),
+      [
+        ["reserve", undefined],
+        ["outcome", "aborted"],
+      ],
+    );
+  });
+
+  test("a check that never reads stops the run by itself after --stall-timeout", async (t) => {
+    const { zip, storeDir } = await setup();
+    const odp = await twoFiles({ zip, first: { body: zip } });
+    t.after(odp.close);
+    const { out, exited } = startChild({ storeDir, apiBase: odp.apiBase, mode: "stuck-1s" });
+
+    const [code] = await exited;
+
+    assert.equal(code, 2);
+    assert.equal(
+      out.stderr,
+      `${LEDGER_OFF}checking (test)\nipg240102.zip: zip check stalled, with no data read for 1s; deleted the partial file and stopped the run; run again to try it again\n`,
+    );
+    assert.equal(out.stdout, "");
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+    assert.deepEqual(fileRequests(odp.requests), [PATH]);
   });
 });
