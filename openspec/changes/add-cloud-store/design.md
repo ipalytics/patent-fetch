@@ -1,15 +1,16 @@
 # Design
 
-> **Needs more exploration before tasks.** This change follows `add-download`. Revisit it once
-> that's built, and convert the spec delta to MODIFIED where it changes `add-download`'s
-> requirements (for example, the store directory becoming optional).
+> **Needs more exploration before tasks.** Convert the spec delta to MODIFIED where it changes
+> `file-stores` requirements (for example, the store directory becoming optional).
 
 ## Context
 
-See proposal.md for why. `add-download` provides the disk store, staging, records, and a per-file
+See proposal.md for why. `add-download` built the disk store, staging, records, and a per-file
 flow where stores only report facts (`probe`) and one function decides (`judge`) against one
 expected reference (a record, else the listing). This change adds a second `probe` implementation
 and the step that fills stores lacking a file.
+
+The first full pull is done: 4,059 files, 304 GB, all on one disk. The largest is 404 MB.
 
 ## Goals / Non-Goals
 
@@ -23,6 +24,7 @@ and the step that fills stores lacking a file.
 
 - A generic multi-cloud layer, or stores that don't speak the S3 API.
 - A config file. It becomes worth having when a third store is real.
+- Multipart upload. The largest file is 404 MB, far under R2's single-`put` limit of about 5 GB.
 
 ## Decisions
 
@@ -100,8 +102,10 @@ config, logs, or error output.
 1. **S3 request signing:** write SigV4 on `node:crypto` (about 100 lines), or take a small
    dependency such as `aws4fetch`. The full AWS SDK is too heavy.
 2. **Flag and environment variable names** for the endpoint, bucket, prefix, and credentials.
-3. **Uploads of multi-GB files:** single `put` limits versus multipart upload, and how multipart
-   carries metadata.
+3. **Backfill:** the first fill uploads the 304 GB already on disk, with no ODP request. Run it
+   through the tool (a `download --check` with the cloud store on: one `head` and one `put` per
+   file), or as a one-time copy outside the tool, which must then set each object's metadata or
+   have the tool accept objects without it.
 4. **Exit codes:** missing credentials exit 1 (a usage error), consistent with a missing
    `USPTO_API_KEY` in `add-download`. Confirm.
 5. **R2 conditional writes** (`If-None-Match: *`), so two runners never overwrite each other's
