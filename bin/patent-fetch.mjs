@@ -21,9 +21,10 @@ import { createReporter, formatLine, formatStamp, supportsColor } from "../lib/p
 
 /**
  * @typedef {{ type: "string", default?: string, short?: string }
+ *   | { type: "string", multiple: true, short?: string }
  *   | { type: "boolean", default?: boolean, short?: string }} Option
  */
-/** @typedef {Record<string, string | boolean | undefined>} Values */
+/** @typedef {Record<string, string | string[] | boolean | undefined>} Values */
 
 /**
  * @typedef {object} Positional
@@ -48,10 +49,16 @@ import { createReporter, formatLine, formatStamp, supportsColor } from "../lib/p
  */
 
 /**
- * @param {string | boolean | undefined} value
+ * @param {string | string[] | boolean | undefined} value
  * @returns {string | undefined}
  */
 const str = (value) => (typeof value === "string" ? value : undefined);
+
+/**
+ * @param {string | string[] | boolean | undefined} value a `multiple` option's value
+ * @returns {string[] | undefined}
+ */
+const strs = (value) => (Array.isArray(value) ? value : undefined);
 
 /** @param {string} message */
 const warn = (message) =>
@@ -239,6 +246,7 @@ Options:
       year: { type: "string" },
       from: { type: "string" },
       to: { type: "string" },
+      store: { type: "string", multiple: true },
       "store-dir": { type: "string" },
       "staging-dir": { type: "string" },
       check: { type: "boolean" },
@@ -273,10 +281,12 @@ Range:
   --to <date>                 Range end, same formats (default: today, UTC)
 
 Store:
-  --store-dir <path>          Store directory (default: $PATENT_FETCH_STORE_DIR); files go to
-                              <store-dir>/<source>/<product>/<year>/<file>, lowercased
+  --store <location>          Where files are kept: a directory path or a file: URL
+                              (default: $PATENT_FETCH_STORE_DIR); files go to
+                              <store>/<source>/<product>/<year>/<file>, lowercased
+  --store-dir <path>          Shorthand for --store <path>
   --staging-dir <path>        Where downloads land until checked
-                              (default: <store-dir>/.staging)
+                              (default: <store>/.staging)
   --check                     Report each file as held, adoptable, missing, bad, or skipped,
                               with no downloads and no writes; exits 0 only when all are held
   --stall-timeout <time>      Give up on a download that gets no data for this long, such as
@@ -330,6 +340,7 @@ Output:
           from: str(values.from),
           to: str(values.to),
           today: todayUtc(),
+          stores: strs(values.store),
           storeDir: str(values["store-dir"]),
           stagingDir: str(values["staging-dir"]),
           source: str(values.source),

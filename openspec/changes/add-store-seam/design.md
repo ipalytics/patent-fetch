@@ -94,12 +94,14 @@ store reports through `prepare`.
 ignores `.env` and `.env.*` except `.env.example`. The tool reads only `process.env`:
 
 ```
-op run --env-file .env.op -- npx patent-fetch download --year 2024   # 1Password refs
-set -a; . ./.env; set +a; npx patent-fetch download --year 2024      # plain file
+node --env-file=.env bin/patent-fetch.mjs download --year 2024           # plain file
+op run --env-file .env.op -- node --env-file=.env bin/patent-fetch.mjs ...  # plus 1Password refs
 ```
 
-Alternative: a `--env-file` flag calling `process.loadEnvFile`. That's rejected for now because
-`op run` and the shell already cover it, and the tool reading a file of secrets is a new surface.
+A variable already in the environment wins over Node's `--env-file`, so `op run`'s secrets win.
+
+Alternative: the tool's own `--env-file` flag. That's deferred to its own change,
+`add-env-file`, since it's new behavior and this change keeps behavior fixed.
 
 ### Quota and cost
 

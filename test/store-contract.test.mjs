@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+
+import { create } from "../lib/store/disk.mjs";
+import { tempDir } from "./helpers.mjs";
+import { zipBytes } from "./zips.mjs";
+
+/** @typedef {import("../lib/store/store.mjs").Store} Store */
+
+const PATH = "PTGRXML/2024/ipg240102.zip";
+const REL = "uspto/ptgrxml/2024/ipg240102.zip";
+const ZIP = await zipBytes({ entries: [{ name: "a.txt", data: "hello" }] });
+
+/** @returns {import("../lib/store/record.mjs").FileRecord} */
+const record = () => ({
+  v: 1,
+  path: PATH,
+  filesize: ZIP.length,
+  sha256: "a".repeat(64),
+  lastmodified: "2024-01-02 00:15:04",
+  verifiedat: "2024-01-02T10:00:00.000Z",
+  arrived: "api",
+});
+
+/** @returns {Promise<string>} a local file holding `ZIP` */
+const staged = async () => {
+  const from = join(await tempDir(), "ipg240102.zip.part");
+  await writeFile(from, ZIP);
+
+  return from;
+};
+
+/**
+ * What every store must do. A store with no zip structure check reports `structure: null`.
+ *
+ * @param {{ name: string, open: () => Promise<Store>, structure: boolean }} opts
+ */
+const contract = ({ name, open, structure }) => {
+  describe(`store contract: ${name}`, () => {
+    test("probe after put sees the file and its record", async () => {
+      const store = await open();
+
+      await store.put({ rel: REL, from: await staged(), record: record() });
+
+      assert.deepEqual(await store.probe({ source: "uspto", path: PATH }), {
+        present: true,
+        size: ZIP.length,
+        record: record(),
+        recordError: null,
+        structure: structure ? { ok: true } : null,
+      });
+    });
+
+    test("put leaves from in place", async () => {
+      const store = await open();
+      const from = await staged();
+
+      await store.put({ rel: REL, from, record: record() });
+
+      assert.deepEqual(await readFile(from), ZIP);
+    });
+
+    test("put never replaces a file", async () => {
+      const store = await open();
+      await store.put({ rel: REL, from: await staged(), record: record() });
+      const other = join(await tempDir(), "other.part");
+      await writeFile(other, "other bytes");
+
+      await assert.rejects(
+        store.put({ rel: REL, from: other, record: { ...record(), sha256: "b".repeat(64) } }),
+        { code: "EEXIST" },
+      );
+
+      const to = join(await tempDir(), "got.zip");
+      await store.get({ rel: REL, to });
+      assert.deepEqual(await readFile(to), ZIP);
+      assert.deepEqual((await store.probe({ source: "uspto", path: PATH })).record, record());
+    });
+
+    test("get copies the file", async () => {
+      const store = await open();
+      await store.put({ rel: REL, from: await staged(), record: record() });
+      const to = join(await tempDir(), "a", "got.zip");
+
+      await store.get({ rel: REL, to });
+
+      assert.deepEqual(await readFile(to), ZIP);
+      assert.equal((await store.probe({ source: "uspto", path: PATH })).present, true);
+    });
+
+    test("probe of a missing file", async () => {
+      const store = await open();
+
+      assert.deepEqual(await store.probe({ source: "uspto", path: PATH }), {
+        present: false,
+        size: null,
+        record: null,
+        recordError: null,
+        structure: null,
+      });
+    });
+  });
+};
+
+contract({
+  name: "disk",
+  open: async () => create({ location: await tempDir() }),
+  structure: true,
+});
+
+describe("disk store", () => {
+  test("a file: URL names its directory", async () => {
+    const root = await tempDir();
+
+    const store = create({ location: `file://${root}` });
+
+    assert.equal(store.kind, "disk");
+    assert.equal(store.location, root);
+    assert.equal(store.local?.(REL), join(root, REL));
+  });
+
+  test("a file: URL with a host is a usage error", () => {
+    assert.throws(() => create({ location: "file://host/store" }), {
+      name: "UsageError",
+      message: /^--store: invalid file URL file:\/\/host\/store /,
+    });
+  });
+
+  test("adopt records a file already in place", async () => {
+    const root = await tempDir();
+    const store = create({ location: root });
+    await store.put({ rel: REL, from: await staged(), record: record() });
+
+    await store.adopt?.({ rel: REL, record: { ...record(), arrived: "manual" } });
+
+    assert.equal(JSON.parse(await readFile(join(root, `${REL}.json`), "utf8")).arrived, "manual");
+  });
+
+  test("prepare makes the directory and skips the check on staging's filesystem", async () => {
+    const root = join(await tempDir(), "store");
+    /** @type {string[]} */
+    const calls = [];
+    const store = create({
+      location: root,
+      statfs: async (path) => {
+        calls.push(path);
+        return { bavail: 0, bsize: 1 };
+      },
+    });
+
+    assert.deepEqual(await store.prepare?.({ size: 10, stagingDir: await tempDir() }), {
+      ok: true,
+    });
+    assert.deepEqual(calls, []);
+  });
+
+  test("prepare checks its own filesystem when staging is elsewhere", async () => {
+    const root = await tempDir();
+    const store = create({
+      location: root,
+      stat: async (path) => ({ dev: path === root ? 2 : 1 }),
+      statfs: async () => ({ bavail: 5, bsize: 1 }),
+    });
+
+    assert.deepEqual(await store.prepare?.({ size: 10, stagingDir: "/staging" }), {
+      ok: false,
+      dir: root,
+      free: 5,
+      need: 268_435_466,
+    });
+  });
+});

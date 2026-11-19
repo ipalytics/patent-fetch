@@ -717,7 +717,10 @@ describe("download, ledger off", () => {
     const r = await run({ t, odp: await odpFor({}), storeDir: "" });
 
     assert.ok("err" in r.outcome);
-    assert.equal(r.outcome.err.message, "--store-dir: required (or set PATENT_FETCH_STORE_DIR)");
+    assert.equal(
+      r.outcome.err.message,
+      "--store: required (or --store-dir, or set PATENT_FETCH_STORE_DIR)",
+    );
   });
 
   test("the API key is required, before any request", async (t) => {
