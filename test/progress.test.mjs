@@ -66,17 +66,44 @@ const harness = ({ level, tty = false, columns, timestamps, color } = {}) => {
   const outLog = [];
   /** @type {string[]} */
   const errLog = [];
+  /** The fake heartbeat: `fn` is the reporter's tick while one runs, and `periods` is each `ms`. */
+  const ticker = {
+    /** @type {(() => void) | null} */
+    fn: null,
+    /** @type {number[]} */
+    periods: [],
+  };
   const reporter = createReporter({
     out: { write: (text) => outLog.push(text) },
     err: { write: (text) => errLog.push(text), isTTY: tty, columns },
     level,
     clock: () => time.ms,
     now: () => wall.at,
+    every: (ms, fn) => {
+      ticker.periods.push(ms);
+      ticker.fn = fn;
+
+      return () => {
+        ticker.fn = null;
+      };
+    },
     timestamps,
     color,
   });
 
-  return { time, wall, reporter, out: () => outLog.join(""), err: () => errLog.join("") };
+  return {
+    time,
+    wall,
+    reporter,
+    ticker,
+    /** Move the clock to `ms` and run the heartbeat, if one is running. */
+    tickAt: (/** @type {number} */ ms) => {
+      time.ms = ms;
+      ticker.fn?.();
+    },
+    out: () => outLog.join(""),
+    err: () => errLog.join(""),
+  };
 };
 
 /** @typedef {import("../lib/progress.mjs").ProgressEvent} ProgressEvent */
@@ -226,6 +253,139 @@ describe("createReporter: not a terminal", () => {
         "",
       ].join("\n"),
     );
+  });
+});
+
+describe("createReporter: no data", () => {
+  const CLEAR = "\r\x1b[2K";
+
+  test("a stalled download gets 30 s lines saying how long it has had no data", () => {
+    const h = harness();
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 100_000_000 });
+    for (const t of [10, 20]) {
+      h.tickAt(t * 1000);
+      h.reporter.progress({
+        type: "download-bytes",
+        file: "a.zip",
+        bytes: t * 1_000_000,
+        size: 100_000_000,
+      });
+    }
+    // Data stops at 20 s. Ticks run every second to 60 s.
+    for (let t = 21; t <= 60; t++) {
+      h.tickAt(t * 1000);
+    }
+
+    assert.equal(
+      h.err(),
+      [
+        "patent-fetch: a.zip: downloading 100 MB",
+        "patent-fetch: a.zip: 20.0 MB of 100 MB (20%), no data for 10s",
+        "patent-fetch: a.zip: 20.0 MB of 100 MB (20%), no data for 40s",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("a download with no data from the start gets lines too", () => {
+    const h = harness();
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    for (let t = 1; t <= 30; t++) {
+      h.tickAt(t * 1000);
+    }
+
+    assert.equal(
+      h.err(),
+      "patent-fetch: a.zip: downloading 1.00 kB\npatent-fetch: a.zip: 0 B of 1.00 kB (0%), no data for 30s\n",
+    );
+  });
+
+  test("a short pause keeps the speed", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 10_000 });
+    h.time.ms = 1000;
+    h.reporter.progress({ type: "download-bytes", file: "a.zip", bytes: 1000, size: 10_000 });
+    h.time.ms = 2000;
+    h.reporter.progress({ type: "download-bytes", file: "a.zip", bytes: 2000, size: 10_000 });
+    h.tickAt(6000);
+
+    assert.ok(h.err().endsWith(`${CLEAR}a.zip 20% 2.00 kB/10.0 kB 200 B/s`));
+  });
+
+  test("the live line shows no data for 12s in place of the speed", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 10_000 });
+    h.time.ms = 1000;
+    h.reporter.progress({ type: "download-bytes", file: "a.zip", bytes: 1000, size: 10_000 });
+    h.time.ms = 2000;
+    h.reporter.progress({ type: "download-bytes", file: "a.zip", bytes: 2000, size: 10_000 });
+    h.tickAt(14_000);
+
+    assert.ok(h.err().endsWith(`${CLEAR}a.zip 20% 2.00 kB/10.0 kB no data for 12s`));
+  });
+
+  test("the live line keeps updating on each tick", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    h.tickAt(6000);
+    h.tickAt(7000);
+
+    assert.equal(
+      h.err(),
+      `patent-fetch: a.zip: downloading 1.00 kB\n${CLEAR}a.zip 0% 0 B/1.00 kB` +
+        `${CLEAR}a.zip 0% 0 B/1.00 kB no data for 6.0s` +
+        `${CLEAR}a.zip 0% 0 B/1.00 kB no data for 7.0s`,
+    );
+  });
+
+  test("one 1 s ticker starts with the first download and is shared", () => {
+    const h = harness();
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    h.reporter.progress({ type: "download-start", file: "b.zip", size: 1000 });
+
+    assert.deepEqual(h.ticker.periods, [1000]);
+  });
+
+  test("the ticker is cancelled after the last download ends", () => {
+    const h = harness();
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    h.reporter.progress({ type: "download-start", file: "b.zip", size: 1000 });
+    h.reporter.progress({ type: "download-check", file: "a.zip" });
+    assert.notEqual(h.ticker.fn, null);
+
+    h.reporter.progress({ type: "download-end", file: "b.zip" });
+    assert.equal(h.ticker.fn, null);
+  });
+
+  test("the ticker is cancelled by download-done and restarts for the next download", () => {
+    const h = harness();
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    h.reporter.progress({ type: "download-done", file: "a.zip", bytes: 1000 });
+    assert.equal(h.ticker.fn, null);
+
+    h.reporter.progress({ type: "download-start", file: "b.zip", size: 1000 });
+    assert.notEqual(h.ticker.fn, null);
+    assert.deepEqual(h.ticker.periods, [1000, 1000]);
+  });
+
+  test("close cancels the ticker, and a tick after it writes nothing", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    const tick = h.ticker.fn;
+    h.reporter.close();
+    const after = h.err();
+    h.time.ms = 90_000;
+    tick?.();
+
+    assert.equal(h.ticker.fn, null);
+    assert.equal(h.err(), after);
+  });
+
+  test("quiet never starts a ticker", () => {
+    const h = harness({ level: "quiet" });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+
+    assert.deepEqual(h.ticker.periods, []);
   });
 });
 
@@ -456,6 +616,19 @@ describe("createReporter: timestamps", () => {
     assert.equal(
       err(),
       "2026-11-17T21:48:27Z patent-fetch: a.zip: downloading 1.00 kB\n\r\x1b[2Ka.zip 0% 0 B/1.00 kB",
+    );
+  });
+
+  test("a heartbeat line is stamped like any other", () => {
+    const { reporter, err, tickAt, wall } = stamped();
+    reporter.progress({ type: "download-start", file: "a.zip", size: 1000 });
+    wall.at = "2026-11-17T21:48:57.900Z";
+    tickAt(30_000);
+
+    assert.equal(
+      err(),
+      "2026-11-17T21:48:27Z patent-fetch: a.zip: downloading 1.00 kB\n" +
+        "2026-11-17T21:48:57Z patent-fetch: a.zip: 0 B of 1.00 kB (0%), no data for 30s\n",
     );
   });
 
