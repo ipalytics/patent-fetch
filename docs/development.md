@@ -43,8 +43,9 @@ own shell, export it, or run `npx openspec config set telemetry.enabled false` o
 `download` reads and writes a store only through the contract in
 [lib/store/store.mjs](../lib/store/store.mjs). A `Store` has `probe` (facts only, never writes),
 `get`, and `put` (copies its input, then the record, and throws `EEXIST` rather than replace a
-file). Each takes a `signal` and must stop when it aborts. The optional `local`, `adopt`, and `prepare` are for stores with files on local disk. The
-core checks for those abilities, never for a store kind.
+file). Each takes a `signal` and must stop when it aborts. The optional `local`, `adopt`, and
+`prepare` are for stores with files on local disk. The core checks for those abilities, never for
+a store kind.
 
 The core owns staging: a download is checked in staging, handed to `put`, and then deleted.
 [lib/store/judge.mjs](../lib/store/judge.mjs) decides from any store's `Probe`, and
@@ -54,8 +55,9 @@ The core owns staging: a download is checked in staging, handed to `put`, and th
 location. A location with no scheme (two or more characters before `:`) is a disk path. To add a
 store:
 
-1. Add `lib/store/<name>.mjs` exporting `apiVersion = STORE_API` and `create({ location, env })`. `create` does no I/O and throws a `UsageError` starting `--store:`
-   for bad config. Secrets come from `env`, never the location.
+1. Add `lib/store/<name>.mjs` exporting `apiVersion = STORE_API` and `create({ location, env })`.
+   `create` does no I/O and throws a `UsageError` starting `--store:` for bad config. Secrets come
+   from `env`, never the location.
 2. Map its scheme to a lazy `import()` in the registry.
 3. Run the contract suite in [test/store-contract.test.mjs](../test/store-contract.test.mjs)
    against it, and add its variables to [.env.example](../.env.example).

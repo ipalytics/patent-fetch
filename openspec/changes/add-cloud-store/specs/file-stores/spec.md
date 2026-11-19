@@ -7,8 +7,9 @@
 A run's stores SHALL be each `--store <location>` in order, with `--store-dir <path>` as shorthand
 for `--store <path>`; with no store flag, the comma-separated `PATENT_FETCH_STORES`; else
 `PATENT_FETCH_STORE_DIR`. A run SHALL take at most one store of each kind, else exit 1 with an error
-starting `--store:`. A `download` run with no store SHALL exit 1 with an error that starts
-`--store:`, before any request.
+starting `--store:`. An empty `--store` or `--store-dir` SHALL exit 1 with an error starting with
+that flag, and an empty `PATENT_FETCH_STORE_DIR` counts as unset. A `download` run with no store
+SHALL exit 1 with an error that starts `--store:`, before any request.
 
 #### Scenario: No store directory
 
@@ -25,6 +26,17 @@ starting `--store:`. A `download` run with no store SHALL exit 1 with an error t
 
 - **WHEN** the run passes `--store ./b`
 - **THEN** files are kept under `./b`, as with `--store-dir ./b`
+
+#### Scenario: Both flags
+
+- **WHEN** the run passes `--store ./a --store-dir ./b`
+- **THEN** stderr has an error starting `--store:`, no request is made, and the exit code is 1
+
+#### Scenario: Empty store flag
+
+- **WHEN** `PATENT_FETCH_STORE_DIR` is `./a` and the run passes `--store ""`
+- **THEN** stderr has an error starting `--store:`, no request is made, nothing is kept under `./a`,
+  and the exit code is 1
 
 #### Scenario: Flags replace the environment list
 
