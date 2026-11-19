@@ -8,39 +8,53 @@ with little disk, reuse every file without asking ODP again, and feeds later pro
 
 ## What Changes
 
-Builds on `add-download`: its layout, records, staging, and per-file flow (probe, expected, judge).
+Builds on `add-download` (layout, records, staging, and the probe and judge flow) and on
+`add-store-seam` (the store contract, the scheme registry, and `--store`).
 
-- An optional cloud store, off by default: Cloudflare R2 through its S3-compatible API.
-- Stores are an ordered list: disk, then cloud. Before any ODP request, a file is looked for in each
-  store. A verified copy found in one fills the others, with no ODP request.
-- A file counts as done only when it's verified in every configured store.
-- The cloud object's key is the disk store's relative path under an optional prefix, and its record
-  is the disk sidecar's fields as object metadata.
-- The disk store becomes optional. A staging-only runner, with a cloud store and no disk store,
-  keeps one file at a time in staging and deletes it after a verified upload.
+- An S3 store, `--store s3://<bucket>[/<prefix>]`, off by default. It speaks the S3 API, so
+  Cloudflare R2 (the target), AWS S3, and B2 are the same code with different endpoint and
+  credential variables.
+- A run takes an ordered list of stores, at most one of each kind, from repeated `--store` flags or
+  `PATENT_FETCH_STORES`. Before any ODP request, a file is looked for in each store in order. A
+  verified copy found in one fills the others, with no ODP request.
+- A file counts as done only when it's verified in every store of the run.
+- The S3 object's key is the disk store path under the optional prefix, and its record is the disk
+  sidecar's fields as object metadata.
+- The disk store becomes optional. A run with only an S3 store keeps one file at a time in staging
+  (`--staging-dir` or `PATENT_FETCH_STAGING_DIR`) and deletes it after a verified upload.
+- Only the disk store adopts a hand-saved file. A machine with no disk store gets a capped file into
+  the S3 store with a short run that adds a disk store for that file's date: the file is adopted on
+  disk, then uploaded.
+- `.env.example` gains the S3 variables.
 
 ## Out of scope
 
-- Cloud stores other than R2, a config file, and named store instances. Another S3-compatible store
-  later is new configuration, not a new code path.
+- Stores besides disk and S3, two stores of one kind in a run (such as two buckets), and stores
+  loaded from outside packages.
+- A config file. Configuration stays flags and environment variables.
 - Syncing or deleting beyond filling a store that lacks a file.
 - Moving the download ledger to R2. That's its own change.
+- Multipart upload. The largest file is 404 MB.
 
 ## Capabilities
 
 ### New Capabilities
 
-None. `file-stores` is created by `add-download`.
+None.
 
 ### Modified Capabilities
 
-- `file-stores`: adds the cloud store, read order across stores, filling missing stores, cloud
-  verification, done in every store, credentials, and staging-only runs.
+- `file-stores`: a run's stores become an ordered list, and the change adds the S3 store, its keys,
+  records, verification, and credentials, read order and filling across stores, done in every
+  store, staging-only runs, and the manual-save route for machines with no disk store.
 
 ## Impact
 
-- New CLI flags and environment variables for the cloud store. Credentials come from the
-  environment only.
-- New `lib/` code for an S3-compatible store, plus SigV4 signing (see design.md, Open Questions).
+- New `lib/store/s3.mjs` registered for `s3:`, with SigV4 signing on `node:crypto`. No new
+  dependencies.
+- `lib/actions/download.mjs`: the per-file flow loops over stores and fills the missing ones.
+- New environment variables: `PATENT_FETCH_STORES`, `PATENT_FETCH_STAGING_DIR`,
+  `PATENT_FETCH_S3_ENDPOINT`, `PATENT_FETCH_S3_REGION`, `PATENT_FETCH_S3_ACCESS_KEY_ID`, and
+  `PATENT_FETCH_S3_SECRET_ACCESS_KEY`. Credentials come from the environment only.
 - R2 operations: `head` per file per run (Class B), `put` once per file (Class A), and `get` only to
   fill disk. None of these use ODP quota.
