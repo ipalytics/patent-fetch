@@ -232,7 +232,14 @@ describe("cli: exit codes", () => {
 
   test("a StopError prints one stderr line and exits 2", async () => {
     const dir = await tempDir();
-    const { code, stdout, stderr } = await cli("ledger", "status", "--ledger-dir", dir);
+    // An empty state dir, so the test never reads this machine's saved host name.
+    const { code, stdout, stderr } = await cliWith(
+      { XDG_STATE_HOME: await tempDir() },
+      "ledger",
+      "status",
+      "--ledger-dir",
+      dir,
+    );
     assert.equal(code, 2);
     assert.equal(stdout, "");
     assert.equal(

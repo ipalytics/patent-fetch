@@ -155,8 +155,9 @@ While a download is in flight:
 - **Not on a terminal** (such as `2> run.log`), a line is printed every 30 s per download instead:
   `ipg250107.zip: 412 MB of 1.21 GB (34%), 13.7 MB/s`. A download that ends sooner prints none.
 
-Progress updates as data arrives, so a download that goes quiet shows no change, and the live line
-keeps its last speed, until data resumes or `--stall-timeout` (60s by default) stops the run.
+A download that goes quiet keeps updating. After 5 s with no data, `no data for 12s` replaces its
+speed, on the live line and in the 30 s lines, until data resumes or `--stall-timeout` (60s by
+default) stops the run.
 
 Output is colored on a terminal: warnings and waits yellow, errors red, a finished download green,
 the `state` on stdout by result, and the `patent-fetch:` prefix dim. It's plain in a pipe or file,
