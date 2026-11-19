@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 
@@ -136,6 +136,41 @@ describe("disk store", () => {
     await store.adopt?.({ rel: REL, record: { ...record(), arrived: "manual" } });
 
     assert.equal(JSON.parse(await readFile(join(root, `${REL}.json`), "utf8")).arrived, "manual");
+  });
+
+  test("probe stops on an aborted signal", async () => {
+    const store = create({ location: await tempDir() });
+    await store.put({ rel: REL, from: await staged(), record: record() });
+
+    await assert.rejects(
+      store.probe({ source: "uspto", path: PATH, signal: AbortSignal.abort(new Error("stopped")) }),
+      { message: "stopped" },
+    );
+  });
+
+  test("get stops on an aborted signal and leaves nothing at to", async () => {
+    const store = create({ location: await tempDir() });
+    await store.put({ rel: REL, from: await staged(), record: record() });
+    const dir = await tempDir();
+
+    await assert.rejects(
+      store.get({ rel: REL, to: join(dir, "got.zip"), signal: AbortSignal.abort() }),
+      { name: "AbortError" },
+    );
+
+    assert.deepEqual(await readdir(dir), []);
+  });
+
+  test("put stops on an aborted signal and stores nothing", async () => {
+    const root = await tempDir();
+    const store = create({ location: root });
+
+    await assert.rejects(
+      store.put({ rel: REL, from: await staged(), record: record(), signal: AbortSignal.abort() }),
+      { name: "AbortError" },
+    );
+
+    assert.deepEqual(await readdir(root), []);
   });
 
   test("prepare makes the directory and skips the check on staging's filesystem", async () => {

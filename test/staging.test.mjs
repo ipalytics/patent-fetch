@@ -5,8 +5,9 @@ import { describe, test } from "node:test";
 
 import {
   SPACE_MARGIN,
-  checkSpace,
-  moveIntoStore,
+  copyIntoStore,
+  copyNew,
+  freeSpace,
   partPath,
   removePart,
 } from "../lib/store/staging.mjs";
@@ -36,80 +37,129 @@ describe("staging files", () => {
 
     assert.equal(await exists(path), false);
   });
-
-  test("moveIntoStore moves a file into a new directory and leaves nothing behind", async () => {
-    const root = await tempDir();
-    const from = join(root, ".staging", "ipg240102.zip.part");
-    const to = join(root, "uspto", "ptgrxml", "2024", "ipg240102.zip");
-    await put({ path: from, text: "zip bytes" });
-
-    await moveIntoStore({ from, to });
-
-    assert.equal(await readFile(to, "utf8"), "zip bytes");
-    assert.deepEqual(await readdir(join(root, ".staging")), []);
-    assert.deepEqual(await readdir(join(root, "uspto", "ptgrxml", "2024")), ["ipg240102.zip"]);
-  });
-
-  test("moveIntoStore never replaces a file already at the target", async () => {
-    const root = await tempDir();
-    const from = join(root, ".staging", "ipg240102.zip.part");
-    const to = join(root, "uspto", "ptgrxml", "2024", "ipg240102.zip");
-    await put({ path: from, text: "downloaded" });
-    await put({ path: to, text: "saved by hand" });
-
-    await assert.rejects(moveIntoStore({ from, to }), { code: "EEXIST" });
-
-    assert.equal(await readFile(to, "utf8"), "saved by hand");
-    assert.equal(await readFile(from, "utf8"), "downloaded");
-    assert.deepEqual(await readdir(join(root, "uspto", "ptgrxml", "2024")), ["ipg240102.zip"]);
-  });
 });
-describe("checkSpace", () => {
-  /**
-   * @param {Record<string, { dev: number, bavail: number }>} dirs
-   */
-  const fakeFs = (dirs) => {
-    /** @type {string[]} */
-    const statfsCalls = [];
-    /** @param {string} path */
-    const get = (path) => {
-      const dir = dirs[path];
-      if (!dir) {
-        throw new Error(`unexpected path ${path}`);
-      }
 
-      return dir;
-    };
+/** @type {(from: string, to: string) => Promise<void>} A link that fails, like across disks. */
+const crossDevice = async () => {
+  throw Object.assign(new Error("EXDEV: cross-device link"), { code: "EXDEV" });
+};
+
+describe("copyIntoStore", () => {
+  /** @returns {Promise<{ root: string, from: string, to: string, dir: string }>} */
+  const paths = async () => {
+    const root = await tempDir();
+    const dir = join(root, "uspto", "ptgrxml", "2024");
 
     return {
-      statfsCalls,
-      /** @param {string} path */
-      stat: async (path) => ({ dev: get(path).dev }),
-      /** @param {string} path */
-      statfs: async (path) => {
-        statfsCalls.push(path);
-        return { bavail: get(path).bavail, bsize: 1 };
-      },
+      root,
+      from: join(root, ".staging", "ipg240102.zip.part"),
+      to: join(dir, "ipg240102.zip"),
+      dir,
     };
   };
 
-  test("passes with exactly size + 256 MiB free, and fails one byte short", async () => {
-    const size = 1000;
-    const enough = fakeFs({
-      st: { dev: 1, bavail: size + SPACE_MARGIN },
-      s: { dev: 1, bavail: 0 },
-    });
-    const short = fakeFs({
-      st: { dev: 1, bavail: size + SPACE_MARGIN - 1 },
-      s: { dev: 1, bavail: 0 },
+  for (const { name, link } of [
+    { name: "a link", link: undefined },
+    { name: "a copy across disks", link: crossDevice },
+  ]) {
+    test(`${name} lands the file in a new directory and leaves from in place`, async () => {
+      const { root, from, to, dir } = await paths();
+      await put({ path: from, text: "zip bytes" });
+
+      await copyIntoStore({ from, to, link });
+
+      assert.equal(await readFile(to, "utf8"), "zip bytes");
+      assert.equal(await readFile(from, "utf8"), "zip bytes");
+      assert.deepEqual(await readdir(join(root, ".staging")), ["ipg240102.zip.part"]);
+      assert.deepEqual(await readdir(dir), ["ipg240102.zip"]);
     });
 
+    test(`${name} never replaces a file already at the target`, async () => {
+      const { from, to, dir } = await paths();
+      await put({ path: from, text: "downloaded" });
+      await put({ path: to, text: "saved by hand" });
+
+      await assert.rejects(copyIntoStore({ from, to, link }), { code: "EEXIST" });
+
+      assert.equal(await readFile(to, "utf8"), "saved by hand");
+      assert.equal(await readFile(from, "utf8"), "downloaded");
+      assert.deepEqual(await readdir(dir), ["ipg240102.zip"]);
+    });
+  }
+
+  test("an abort during a copy across disks leaves nothing in the store", async () => {
+    const { from, to, dir } = await paths();
+    await put({ path: from, text: "zip bytes" });
+    const stop = new AbortController();
+
+    const copying = copyIntoStore({
+      from,
+      to,
+      signal: stop.signal,
+      link: async (a, b) => {
+        stop.abort(new Error("stopped"));
+        await crossDevice(a, b);
+      },
+    });
+
+    const err = await copying.then(
+      () => assert.fail("expected the copy to stop"),
+      (/** @type {Error} */ e) => e,
+    );
+    assert.equal(err.name, "AbortError");
+    assert.equal(/** @type {Error} */ (err.cause).message, "stopped");
+    assert.deepEqual(await readdir(dir), []);
+    assert.equal(await readFile(from, "utf8"), "zip bytes");
+  });
+});
+
+describe("copyNew", () => {
+  test("copies to a new file", async () => {
+    const root = await tempDir();
+    const from = join(root, "a");
+    await writeFile(from, "bytes");
+
+    await copyNew({ from, to: join(root, "b") });
+
+    assert.equal(await readFile(join(root, "b"), "utf8"), "bytes");
+  });
+
+  test("keeps a file already at the target", async () => {
+    const root = await tempDir();
+    await writeFile(join(root, "a"), "new");
+    await writeFile(join(root, "b"), "old");
+
+    await assert.rejects(copyNew({ from: join(root, "a"), to: join(root, "b") }), {
+      code: "EEXIST",
+    });
+
+    assert.equal(await readFile(join(root, "b"), "utf8"), "old");
+  });
+
+  test("an aborted copy deletes the partial target", async () => {
+    const root = await tempDir();
+    await writeFile(join(root, "a"), "bytes");
+
+    await assert.rejects(
+      copyNew({ from: join(root, "a"), to: join(root, "b"), signal: AbortSignal.abort() }),
+      { name: "AbortError" },
+    );
+
+    assert.deepEqual(await readdir(root), ["a"]);
+  });
+});
+
+describe("freeSpace", () => {
+  test("passes with exactly size + 256 MiB free, and fails one byte short", async () => {
+    const size = 1000;
+    /** @param {number} bavail */
+    const fs = (bavail) => async () => ({ bavail, bsize: 1 });
+
     assert.equal(SPACE_MARGIN, 268_435_456);
-    assert.deepEqual(await checkSpace({ stagingDir: "st", storeDir: "s", size, ...enough }), {
+    assert.deepEqual(await freeSpace({ dir: "st", size, statfs: fs(size + SPACE_MARGIN) }), {
       ok: true,
     });
-    assert.deepEqual(enough.statfsCalls, ["st"]);
-    assert.deepEqual(await checkSpace({ stagingDir: "st", storeDir: "s", size, ...short }), {
+    assert.deepEqual(await freeSpace({ dir: "st", size, statfs: fs(size + SPACE_MARGIN - 1) }), {
       ok: false,
       dir: "st",
       free: 268_436_455,
@@ -117,21 +167,7 @@ describe("checkSpace", () => {
     });
   });
 
-  test("also checks the store when it's on another filesystem", async () => {
-    const fs = fakeFs({ st: { dev: 1, bavail: 2 ** 40 }, s: { dev: 2, bavail: 5 } });
-
-    assert.deepEqual(await checkSpace({ stagingDir: "st", storeDir: "s", size: 10, ...fs }), {
-      ok: false,
-      dir: "s",
-      free: 5,
-      need: 268_435_466,
-    });
-    assert.deepEqual(fs.statfsCalls, ["st", "s"]);
-  });
-
-  test("reads real directories by default", async () => {
-    const dir = await tempDir();
-
-    assert.deepEqual(await checkSpace({ stagingDir: dir, storeDir: dir, size: 0 }), { ok: true });
+  test("reads a real directory by default", async () => {
+    assert.deepEqual(await freeSpace({ dir: await tempDir(), size: 0 }), { ok: true });
   });
 });

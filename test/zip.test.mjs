@@ -43,6 +43,15 @@ describe("zipBytes", () => {
   });
 });
 describe("checkStructure", () => {
+  test("an aborted signal ends it with the reason", async () => {
+    const path = await fileOf(await stored());
+
+    await assert.rejects(
+      checkStructure({ path, signal: AbortSignal.abort(new Error("stopped")) }),
+      { message: "stopped" },
+    );
+  });
+
   test("passes good stored, deflate, and Zip64 zips", async () => {
     for (const make of [stored, deflated, zip64, multi]) {
       assert.deepEqual(await checkStructure({ path: await fileOf(await make()) }), { ok: true });

@@ -30,7 +30,6 @@ rest of the disk store is called inline in `lib/actions/download.mjs`: `join(sto
 ```
 StoreModule
   apiVersion   1
-  schemes      ["file"]                 schemes it serves; disk also takes bare paths
   create({ location, env }) -> Store    validate config, throw UsageError; no I/O
 
 Store
@@ -54,7 +53,11 @@ Store
   `put` move the file, which saves a link and unlink. That's rejected because then a second store's
   `put` would read from the first store's copy, so fill order would change behavior.
 - **`get` exists now but has no caller until `add-cloud-store`.** It's included so disk is a
-  complete store, and it's tested on its own.
+  complete store, and it's tested on its own, including that `signal` stops it.
+- **Every call that reads or copies a file takes `signal`.** A first Ctrl-C ends a probe's zip
+  structure check, and a second ends a copy into or out of the store. Disk's `put` doesn't stop
+  between the file and its record, since a file with no record would later be adopted as a manual
+  save.
 - **Optional abilities instead of disk checks.** The core asks whether `local` and `adopt` exist,
   not whether the store is disk. Adoption needs `local`, since the full zip test and hash read a
   local file. The capped-file message uses `local` for "save it at".
@@ -63,12 +66,16 @@ Store
 
 Every check that matters (listing size, full zip test, sha256) needs the bytes on local disk.
 Staging is where downloads, and later pulls from a cloud store, are checked before any store gets
-them. Default staging stays `<store-dir>/.staging`. `checkSpace` checks staging, plus whatever the
-store reports through `prepare`.
+them. Default staging stays `<store-dir>/.staging`. The core checks staging's free space, plus
+whatever the store reports through `prepare`. A store with no `local` path has no default, so a
+download run with one needs `--staging-dir`, checked before the ledger opens. A `--check` run stages
+nothing and doesn't need it.
 
 ### A registry of built-in stores, chosen by scheme
 
-`lib/store/registry.mjs` maps scheme to a lazy `import()` of a module in `lib/store/`.
+`lib/store/registry.mjs` maps scheme to a lazy `import()` of a module in `lib/store/`. That map is
+the only routing table: a module doesn't list its schemes, since reading them would mean importing
+every module up front.
 
 ```
 --store /Volumes/pat/store      no scheme        -> disk
