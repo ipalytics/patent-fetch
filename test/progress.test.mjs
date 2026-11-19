@@ -79,7 +79,7 @@ const harness = ({ level, tty = false, columns, timestamps, color } = {}) => {
     level,
     clock: () => time.ms,
     now: () => wall.at,
-    every: (ms, fn) => {
+    every: ({ ms, fn }) => {
       ticker.periods.push(ms);
       ticker.fn = fn;
 
@@ -285,6 +285,55 @@ describe("createReporter: no data", () => {
         "",
       ].join("\n"),
     );
+  });
+
+  test("a stalled download that resumes gets its speed back on its 30 s lines", () => {
+    const h = harness();
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 100_000_000 });
+    h.time.ms = 10_000;
+    h.reporter.progress({
+      type: "download-bytes",
+      file: "a.zip",
+      bytes: 10_000_000,
+      size: 100_000_000,
+    });
+    // Data stops at 10 s and resumes at 40 s.
+    for (let t = 11; t <= 39; t++) {
+      h.tickAt(t * 1000);
+    }
+    for (const t of [40, 50, 60]) {
+      h.time.ms = t * 1000;
+      h.reporter.progress({
+        type: "download-bytes",
+        file: "a.zip",
+        bytes: (t - 20) * 1_000_000,
+        size: 100_000_000,
+      });
+    }
+
+    assert.equal(
+      h.err(),
+      [
+        "patent-fetch: a.zip: downloading 100 MB",
+        "patent-fetch: a.zip: 10.0 MB of 100 MB (10%), no data for 20s",
+        "patent-fetch: a.zip: 40.0 MB of 100 MB (40%), 600 kB/s",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("the live line shows the speed again once data resumes", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({ type: "download-start", file: "a.zip", size: 100_000 });
+    h.time.ms = 1000;
+    h.reporter.progress({ type: "download-bytes", file: "a.zip", bytes: 1000, size: 100_000 });
+    h.tickAt(14_000);
+    assert.ok(h.err().endsWith(`${CLEAR}a.zip 1% 1.00 kB/100 kB no data for 13s`));
+
+    h.time.ms = 15_000;
+    h.reporter.progress({ type: "download-bytes", file: "a.zip", bytes: 15_000, size: 100_000 });
+
+    assert.ok(h.err().endsWith(`${CLEAR}a.zip 15% 15.0 kB/100 kB 1.00 kB/s`));
   });
 
   test("a download with no data from the start gets lines too", () => {

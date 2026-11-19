@@ -567,9 +567,11 @@ describe("download", () => {
     assert.equal(odp.requests.length, 1);
   });
 
-  test("a URI outside the API file path sends nothing", async (t) => {
+  test("a URI outside the API file path sends nothing, and still reports its end", async (t) => {
     const odp = await fakeOdp(() => ({}));
     t.after(odp.close);
+    /** @type {import("../lib/progress.mjs").ProgressEvent[]} */
+    const events = [];
 
     await assert.rejects(
       download({
@@ -578,10 +580,13 @@ describe("download", () => {
         key: KEY,
         partPath: join(await tempDir(), "x.part"),
         fileSize: 1,
+        file: "x.zip",
+        progress: (e) => events.push(e),
       }),
       { name: "StopError" },
     );
     assert.equal(odp.requests.length, 0);
+    assert.deepEqual(events, [{ type: "download-end", file: "x.zip" }]);
   });
 
   test("a stall on the API leg is stalled, and deletes the .part", async (t) => {
