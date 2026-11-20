@@ -4,7 +4,8 @@ ODP allows 20 downloads per bulk file per API key per year, and it doesn't repor
 used. The ledger keeps that count itself, so a download run doesn't spend a file's quota by
 accident. It's **off by default**.
 
-- Turn it on with `--ledger-dir <path>` or `PATENT_FETCH_LEDGER_DIR`. The flag wins.
+- Turn it on with `--ledger-dir <path>` or `PATENT_FETCH_LEDGER_DIR`. The flag wins. Every
+  ledger command also takes `--env <path>` to read the variable from a `.env` file.
 - `--no-ledger` turns it off for one run. With it off, a download run tracks nothing and says so
   on stderr. Any HTTP 429 still stops the run.
 

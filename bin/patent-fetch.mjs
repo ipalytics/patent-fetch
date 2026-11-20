@@ -15,6 +15,7 @@ import {
 import { download, summarize } from "../lib/actions/download.mjs";
 import { list } from "../lib/actions/list.mjs";
 import { nowUtc, todayUtc } from "../lib/dates.mjs";
+import { loadEnv } from "../lib/env-file.mjs";
 import { StopError, UsageError } from "../lib/errors.mjs";
 import { STALL_MS } from "../lib/odp.mjs";
 import { createReporter, formatLine, formatStamp, supportsColor } from "../lib/progress.mjs";
@@ -86,11 +87,27 @@ const terminalPrompt = () => {
 };
 
 /** @type {Record<string, Option>} */
+const ENV_FILE_OPTION = { env: { type: "string" } };
+
+/**
+ * The environment for an action: the process environment, filled in from `--env` when given.
+ *
+ * @param {Values} values
+ * @returns {Promise<Record<string, string | undefined>>}
+ */
+const envFor = async (values) => {
+  const path = str(values.env);
+
+  return path === undefined ? process.env : loadEnv({ path, env: process.env });
+};
+
+/** @type {Record<string, Option>} */
 const LEDGER_OPTIONS = {
   "ledger-dir": { type: "string" },
   source: { type: "string", default: "uspto" },
   "key-label": { type: "string", default: "default" },
   host: { type: "string" },
+  ...ENV_FILE_OPTION,
 };
 
 const LEDGER_OPTIONS_HELP = `  --ledger-dir <path>   Ledger directory (default: $PATENT_FETCH_LEDGER_DIR)
@@ -98,15 +115,16 @@ const LEDGER_OPTIONS_HELP = `  --ledger-dir <path>   Ledger directory (default: 
   --key-label <label>   Name for the API key or account (default: default)
   --host <name>         This machine's host name (default: $PATENT_FETCH_HOST, else the
                         name saved by "ledger init")
+  --env <path>          Read variables from a .env file; the process environment wins
   -h, --help            Show this help`;
 
 /** @param {Values} values */
-const ledgerArgs = (values) => ({
+const ledgerArgs = async (values) => ({
   ledgerDir: str(values["ledger-dir"]),
   source: str(values.source) ?? "uspto",
   keyLabel: str(values["key-label"]) ?? "default",
   host: str(values.host),
-  env: process.env,
+  env: await envFor(values),
 });
 
 /** @type {Command[]} */
@@ -125,7 +143,7 @@ Options:
 ${LEDGER_OPTIONS_HELP}`,
     run: async ({ values }) => {
       const { path, notices } = await ledgerInit({
-        ...ledgerArgs(values),
+        ...(await ledgerArgs(values)),
         prompt: terminalPrompt(),
       });
       for (const notice of notices) {
@@ -149,7 +167,11 @@ Options:
   --json                Print JSON
 ${LEDGER_OPTIONS_HELP}`,
     run: async ({ values, positionals }) => {
-      const report = await ledgerStatus({ ...ledgerArgs(values), file: positionals[0], warn });
+      const report = await ledgerStatus({
+        ...(await ledgerArgs(values)),
+        file: positionals[0],
+        warn,
+      });
       console.log(values.json ? JSON.stringify(report, null, 2) : formatStatus(report));
     },
   },
@@ -164,7 +186,7 @@ Remove this host's lock, ledger.<host>.lock. Use it only when no patent-fetch is
 Options:
 ${LEDGER_OPTIONS_HELP}`,
     run: async ({ values }) => {
-      warn(await ledgerUnlock(ledgerArgs(values)));
+      warn(await ledgerUnlock(await ledgerArgs(values)));
     },
   },
   {
@@ -187,7 +209,7 @@ ${LEDGER_OPTIONS_HELP}`,
     run: async ({ values }) => {
       warn(
         await ledgerUnblock({
-          ...ledgerArgs(values),
+          ...(await ledgerArgs(values)),
           onBusy: str(values["on-busy"]),
           waitMax: str(values["wait-max"]),
           warn,
@@ -305,6 +327,9 @@ Ledger:
   --wait-max <time>           Longest wait with --on-busy wait, such as 90s, 30m, or 2h
                               (default: 30m)
 
+Environment:
+  --env <path>                Read variables from a .env file; the process environment wins
+
 Output:
   -q, --quiet                 Print only warnings, errors, and the summary
   -v, --verbose               Also print each listing page, pacing wait, and lock poll
@@ -312,6 +337,8 @@ Output:
                               2026-11-17T21:48:40Z, except the live line
   -h, --help                  Show this help`,
     run: async ({ values, now }) => {
+      // Read the file first, as the ledger commands do, so it fails before any other usage error.
+      const env = await envFor(values);
       if (values.quiet === true && values.verbose === true) {
         throw new UsageError("--quiet: can't be used with --verbose");
       }
@@ -353,7 +380,7 @@ Output:
           allowRepeat: values["allow-repeat"] === true,
           onBusy: str(values["on-busy"]),
           waitMax: str(values["wait-max"]),
-          env: process.env,
+          env,
           onResult: (result) => {
             states.push(result.state);
             reporter.result(result);

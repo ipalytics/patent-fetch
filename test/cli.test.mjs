@@ -16,6 +16,16 @@ const run = promisify(execFile);
 /** @param {...string} args */
 const cli = (...args) => cliWith({}, ...args);
 
+/**
+ * @param {string} text
+ * @returns {Promise<string>} the path of a new `.env` file holding `text`
+ */
+const envFile = async (text) => {
+  const path = join(await tempDir(), "test.env");
+  await writeFile(path, text);
+  return path;
+};
+
 /** A regex source for the start of a `--timestamps` stderr line, to the `patent-fetch: ` prefix. */
 const STAMPED = String.raw`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z patent-fetch: `;
 
@@ -90,7 +100,64 @@ describe("cli: help and usage", () => {
     for (const name of ["init", "status", "unlock", "unblock"]) {
       assert.match(stdout, new RegExp(`^ {2}${name} `, "m"));
     }
-    assert.match((await cli("ledger", "status", "--help")).stdout, /^ {2}--ledger-dir /m);
+    for (const name of ["init", "status", "unlock", "unblock"]) {
+      const help = (await cli("ledger", name, "--help")).stdout;
+      assert.match(help, /^ {2}--ledger-dir /m, name);
+      assert.match(help, /^ {2}--env <path> /m, name);
+    }
+  });
+});
+
+describe("cli: --env", () => {
+  test("list doesn't take it", async () => {
+    const { code, stdout, stderr } = await cli("list", "--env", "x");
+    assert.equal(code, 1);
+    assert.equal(stdout, "");
+    assert.equal(stderr, "patent-fetch: Unknown option '--env'\n");
+  });
+
+  test("a missing file is a usage error on download and each ledger subcommand", async () => {
+    const path = join(await tempDir(), "nope.env");
+    for (const args of [
+      ["download", "--check"],
+      ["ledger", "init", "--host", "a"],
+      ["ledger", "status"],
+      ["ledger", "unlock"],
+      ["ledger", "unblock"],
+    ]) {
+      const r = await cli(...args, "--ledger-dir", "x", "--env", path);
+      assert.deepEqual(
+        r,
+        { code: 1, stdout: "", stderr: `patent-fetch: --env: can't read ${path} (ENOENT)\n` },
+        args.join(" "),
+      );
+    }
+  });
+
+  test("the ledger reads its directory from the file", async () => {
+    const path = await envFile("PATENT_FETCH_LEDGER_DIR=/nonexistent/ledger\n");
+
+    const r = await cliWith({ XDG_STATE_HOME: await tempDir() }, "ledger", "status", "--env", path);
+
+    assert.deepEqual(r, {
+      code: 2,
+      stdout: "",
+      stderr:
+        "patent-fetch: no ledger at /nonexistent/ledger/uspto/default; " +
+        "run `patent-fetch ledger init` to create one\n",
+    });
+  });
+
+  test("download reads the file before checking its other flags", async () => {
+    const path = join(await tempDir(), "nope.env");
+
+    const r = await cli("download", "--quiet", "--verbose", "--env", path);
+
+    assert.deepEqual(r, {
+      code: 1,
+      stdout: "",
+      stderr: `patent-fetch: --env: can't read ${path} (ENOENT)\n`,
+    });
   });
 });
 
@@ -268,6 +335,7 @@ describe("cli: download", () => {
       "-q, --quiet",
       "-v, --verbose",
       "--timestamps",
+      "--env",
     ]) {
       assert.match(stdout, new RegExp(`^ {2}${flag} `, "m"));
     }
@@ -439,6 +507,38 @@ describe("cli: download", () => {
       stdout: "",
       stderr: "patent-fetch: --store: give one store; a run takes one for now\n",
     });
+  });
+
+  test("--env supplies the store directory", async () => {
+    const path = await envFile(`PATENT_FETCH_STORE_DIR=${await heldStore()}\n`);
+
+    const { code, stdout } = await checkHeld({}, "--env", path);
+
+    assert.equal(code, 0);
+    assert.deepEqual(statesOf(stdout), ["held", "held"]);
+  });
+
+  test("the process environment wins over --env", async () => {
+    const path = await envFile(`PATENT_FETCH_STORE_DIR=${await tempDir()}\n`);
+
+    const { code, stdout } = await checkHeld(
+      { PATENT_FETCH_STORE_DIR: await heldStore() },
+      "--env",
+      path,
+    );
+
+    assert.equal(code, 0);
+    assert.deepEqual(statesOf(stdout), ["held", "held"]);
+  });
+
+  test("the last --env wins", async () => {
+    const first = await envFile(`PATENT_FETCH_STORE_DIR=${await tempDir()}\n`);
+    const last = await envFile(`PATENT_FETCH_STORE_DIR=${await heldStore()}\n`);
+
+    const { code, stdout } = await checkHeld({}, "--env", first, "--env", last);
+
+    assert.equal(code, 0);
+    assert.deepEqual(statesOf(stdout), ["held", "held"]);
   });
 
   test("--check on a fully recorded store prints held lines and exits 0, with no key", async () => {

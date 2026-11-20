@@ -137,6 +137,21 @@ describe("ledger init", () => {
     });
   });
 
+  test("an empty PATENT_FETCH_HOST counts as unset", async () => {
+    const { args, env, dir } = await setup();
+    const withEmpty = { ...args, env: { ...env, PATENT_FETCH_HOST: "" } };
+
+    await assert.rejects(ledgerInit(withEmpty), {
+      name: "UsageError",
+      message: "--host: required when there's no terminal",
+    });
+
+    const { prompt, asked } = fakePrompt([""]);
+    const { path } = await ledgerInit({ ...withEmpty, prompt, hostname: "Studio.local" });
+    assert.deepEqual(asked, ["Host name for this machine [studio]: "]);
+    assert.equal(path, join(dir, "attempts.studio.jsonl"));
+  });
+
   test("init without a terminal uses --host, and refuses a taken one", async () => {
     const { args, dir } = await setup({ files: { laptop: [] } });
     await assert.rejects(ledgerInit({ ...args, host: "laptop" }), {

@@ -26,9 +26,11 @@ patent-fetch download --year 2024 --store ~/patents --check   # report only: no 
 - `--staging-dir` sets where a download lands (default `<store>/.staging`). The `.part` file is
   moved into the store only after every check passes. A leftover `.part` is deleted before that
   file's next download, which starts from zero.
-- `USPTO_API_KEY` is the API key. It's read from the environment only, sent only to the API host,
+- `USPTO_API_KEY` is the API key. It's read from the environment or the `--env` file, sent only to the API host,
   and never sent to the signed download URL or printed. `--check` needs it only when a file in range
   has no record and so needs a listing.
+- `--env <path>` reads variables from a `.env` file. A non-empty process variable wins over the
+  file. The file can't set `HOME` or `XDG_STATE_HOME`. Given twice, the last one wins.
 - `--source` (default `uspto`) is the path's first folder and picks the ledger's rules.
 
 Each file has a record, `<file>.json`, written after the file passes its checks:
