@@ -47,14 +47,27 @@ Run `patent-fetch list --help` for every flag.
 ## `download`
 
 Downloads the files `list` prints for the same range into a store on disk, one at a time. Files
-already held are checked, not fetched. It needs `USPTO_API_KEY` and a store directory.
+already held are checked, not fetched. It needs `USPTO_API_KEY` and a store: `--store <location>`
+(a directory or a `file:` URL), `--store-dir <path>`, or `PATENT_FETCH_STORE_DIR`.
 
 ```sh
 export USPTO_API_KEY=...
-export PATENT_FETCH_STORE_DIR=~/patents
-patent-fetch download --year 2024
-patent-fetch download --year 2024 --check          # report held, missing, bad; fetch nothing
+patent-fetch download --year 2024 --store ~/patents
+patent-fetch download --year 2024 --store ~/patents --check   # report held, missing, bad; fetch nothing
 ```
+
+The tool reads settings only from its environment. [.env.example](.env.example) lists every
+variable. Copy it to `.env` and load it with Node's `--env-file`. Keep secrets as 1Password
+references in `.env.op` for `op run`. A variable already in the environment wins over the file, so
+`op run`'s resolved secrets win over `.env`:
+
+```sh
+node --env-file=.env bin/patent-fetch.mjs download --year 2024
+op run --env-file .env.op -- node --env-file=.env bin/patent-fetch.mjs download --year 2024
+```
+
+Node's flags can't pass through `npx`, so run the bin with `node`. Node doesn't expand `~` or
+`$VAR` in the file, so use full paths. With everything in `.env.op`, `op run` alone is enough.
 
 Press Ctrl-C once to stop: the file in flight finishes, and rerunning the same command picks up
 where it left off. See [Stopping and resuming a run](docs/downloads.md#stopping-and-resuming-a-run).

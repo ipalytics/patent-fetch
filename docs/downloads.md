@@ -6,22 +6,24 @@ on disk, one at a time. A file already held is checked, never fetched again. Run
 
 ```sh
 export USPTO_API_KEY=...
-export PATENT_FETCH_STORE_DIR=~/patents
-patent-fetch download --year 2024
-patent-fetch download --year 2024 --check     # report only: no downloads, no writes
+patent-fetch download --year 2024 --store ~/patents
+patent-fetch download --year 2024 --store ~/patents --check   # report only: no downloads, no writes
 ```
 
 ## Where files go
 
 ```
-<store-dir>/<source>/<product>/<year>/<file>        # all lowercase
-<store-dir>/uspto/ptgrxml/2024/ipg240102.zip
-<store-dir>/uspto/ptgrxml/2024/ipg240102.zip.json   # its record
-<store-dir>/.staging/ipg240102.zip.part             # while downloading
+<store>/<source>/<product>/<year>/<file>        # all lowercase
+<store>/uspto/ptgrxml/2024/ipg240102.zip
+<store>/uspto/ptgrxml/2024/ipg240102.zip.json   # its record
+<store>/.staging/ipg240102.zip.part             # while downloading
 ```
 
-- `--store-dir` or `PATENT_FETCH_STORE_DIR` sets the store. The flag wins, and one is required.
-- `--staging-dir` sets where a download lands (default `<store-dir>/.staging`). The `.part` file is
+- `--store <location>` sets the store: a directory path, or a `file:` URL such as
+  `file:///Volumes/pat/store`. `--store-dir <path>` is shorthand for `--store <path>`, and
+  `PATENT_FETCH_STORE_DIR` is used when neither flag is given. One is required. Give `--store` once,
+  and not with `--store-dir`. Any other scheme, such as `s3:`, is a usage error for now.
+- `--staging-dir` sets where a download lands (default `<store>/.staging`). The `.part` file is
   moved into the store only after every check passes. A leftover `.part` is deleted before that
   file's next download, which starts from zero.
 - `USPTO_API_KEY` is the API key. It's read from the environment only, sent only to the API host,
@@ -235,7 +237,7 @@ key's quota. The run then adopts it with no download.
    HTTP 429 stop gives it, and `patent-fetch list` prints it as `webUrl`. The website allows only
    a few tries per file.
 2. Save it at its store path, the `path` in its output line under the store directory, such as
-   `<store-dir>/uspto/ptgrxml/2024/ipg240102.zip`. Keep the exact name, all lowercase. Don't write a
+   `<store>/uspto/ptgrxml/2024/ipg240102.zip`. Keep the exact name, all lowercase. Don't write a
    `.json` record; the run does that.
 3. Optionally, `download --check` reports it `adoptable`.
 4. Run `download`. It fetches the product's listing, checks the size and the full zip test, writes a

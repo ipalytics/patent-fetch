@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { isTimestamp } from "../lib/dates.mjs";
@@ -257,6 +258,7 @@ describe("cli: download", () => {
     assert.equal(stderr, "");
     assert.match(stdout, /^Usage: patent-fetch download \[options\]/);
     for (const flag of [
+      "--store",
       "--store-dir",
       "--staging-dir",
       "--check",
@@ -285,7 +287,7 @@ describe("cli: download", () => {
       {
         code: 1,
         stdout: "",
-        stderr: "patent-fetch: --store-dir: required (or set PATENT_FETCH_STORE_DIR)\n",
+        stderr: "patent-fetch: --store: required (or --store-dir, or set PATENT_FETCH_STORE_DIR)\n",
       },
     );
   });
@@ -374,6 +376,70 @@ describe("cli: download", () => {
 
     return dir;
   };
+
+  /**
+   * Run `download --check` over the two weeks `heldStore` holds.
+   *
+   * @param {Record<string, string>} env
+   * @param {...string} args
+   */
+  const checkHeld = (env, ...args) =>
+    cliWith(env, "download", "--check", "--from", "2024-01-02", "--to", "2024-01-09", ...args);
+
+  /** @param {string} stdout */
+  const statesOf = (stdout) =>
+    stdout
+      .trimEnd()
+      .split("\n")
+      .map((l) => JSON.parse(l).state);
+
+  test("--store names the store, and wins over PATENT_FETCH_STORE_DIR", async () => {
+    const dir = await heldStore();
+
+    const { code, stdout } = await checkHeld(
+      { PATENT_FETCH_STORE_DIR: await tempDir() },
+      "--store",
+      dir,
+    );
+
+    assert.equal(code, 0);
+    assert.deepEqual(statesOf(stdout), ["held", "held"]);
+  });
+
+  test("--store takes a file: URL", async () => {
+    const dir = await heldStore();
+
+    const { code, stdout } = await checkHeld({}, "--store", pathToFileURL(dir).href);
+
+    assert.equal(code, 0);
+    assert.deepEqual(statesOf(stdout), ["held", "held"]);
+  });
+
+  test("--store with an unknown scheme is a usage error naming it", async () => {
+    const r = await checkHeld({}, "--store", "ftp://host/store");
+
+    assert.deepEqual(r, {
+      code: 1,
+      stdout: "",
+      stderr: "patent-fetch: --store: unknown store scheme ftp (known: file)\n",
+    });
+  });
+
+  test("--store with --store-dir, or twice, is a usage error", async () => {
+    const both = await checkHeld({}, "--store", "a", "--store-dir", "b");
+    const twice = await checkHeld({}, "--store", "a", "--store", "b");
+
+    assert.deepEqual(both, {
+      code: 1,
+      stdout: "",
+      stderr: "patent-fetch: --store: can't be used with --store-dir\n",
+    });
+    assert.deepEqual(twice, {
+      code: 1,
+      stdout: "",
+      stderr: "patent-fetch: --store: give one store; a run takes one for now\n",
+    });
+  });
 
   test("--check on a fully recorded store prints held lines and exits 0, with no key", async () => {
     const dir = await heldStore();

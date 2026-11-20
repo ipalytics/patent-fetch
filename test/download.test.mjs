@@ -116,14 +116,18 @@ const odpFor = ({ listed = [], listing, api, signed = { body: ZIP } }) =>
  * @param {{
  *   t: import("node:test").TestContext,
  *   odp: Awaited<ReturnType<typeof fakeOdp>>,
- *   storeDir: string,
+ *   storeDir?: string,
+ *   stores?: string[],
+ *   stagingDir?: string,
  *   range?: { from: string, to: string },
  *   env?: Record<string, string>,
  *   check?: boolean,
  *   ledgerDir?: string,
  *   allowRepeat?: boolean,
  *   stallTimeout?: string,
- *   statfs?: () => Promise<{ bavail: number, bsize: number }>,
+ *   statfs?: (path: string) => Promise<{ bavail: number, bsize: number }>,
+ *   stat?: (path: string) => Promise<{ dev: number }>,
+ *   open?: typeof import("../lib/store/registry.mjs").openStore,
  *   signals?: ReturnType<typeof fakeSignals>,
  *   checkZip?: typeof checkFull,
  *   hash?: typeof hashFile,
@@ -134,6 +138,8 @@ const run = async ({
   t,
   odp,
   storeDir,
+  stores,
+  stagingDir,
   range = WEEK,
   env = { USPTO_API_KEY: KEY },
   check,
@@ -141,6 +147,8 @@ const run = async ({
   allowRepeat,
   stallTimeout,
   statfs = PLENTY,
+  stat,
+  open,
   signals,
   checkZip,
   hash,
@@ -157,6 +165,8 @@ const run = async ({
     ...range,
     today: "2026-11-15",
     storeDir,
+    stores,
+    stagingDir,
     check,
     ledgerDir,
     host: ledgerDir ? "a" : undefined,
@@ -171,6 +181,8 @@ const run = async ({
     clock: time.now,
     now: () => NOW,
     statfs,
+    stat,
+    open,
     signals,
     checkZip,
     hash,
@@ -613,6 +625,32 @@ describe("download, ledger off", () => {
     ]);
   });
 
+  test("an abort after a checked download still stores the file, then stops", async (t) => {
+    const storeDir = await tempDir();
+    const signals = fakeSignals();
+    /** @type {typeof checkFull} The real check, then SIGTERM before the file is stored. */
+    const checkThenTerm = async ({ path }) => {
+      const result = await checkFull({ path });
+      signals.send("SIGTERM");
+      return result;
+    };
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      storeDir,
+      signals,
+      checkZip: checkThenTerm,
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.message, "interrupted by SIGTERM; stopped the run");
+    assert.deepEqual(r.states, ["ipg240102.zip downloaded"]);
+    assert.deepEqual(await readFile(join(storeDir, storeFile(G0102))), ZIP);
+    assert.equal((await recordOf(storeDir, G0102)).arrived, "api");
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+  });
+
   test("a file that appears in the store during the download is kept, and the run stops", async (t) => {
     const storeDir = await tempDir();
     const target = join(storeDir, storeFile(G0102));
@@ -714,10 +752,61 @@ describe("download, ledger off", () => {
   });
 
   test("a store dir is required", async (t) => {
-    const r = await run({ t, odp: await odpFor({}), storeDir: "" });
+    const r = await run({ t, odp: await odpFor({}), env: { USPTO_API_KEY: KEY } });
 
     assert.ok("err" in r.outcome);
-    assert.equal(r.outcome.err.message, "--store-dir: required (or set PATENT_FETCH_STORE_DIR)");
+    assert.equal(
+      r.outcome.err.message,
+      "--store: required (or --store-dir, or set PATENT_FETCH_STORE_DIR)",
+    );
+  });
+
+  test("an empty PATENT_FETCH_STORE_DIR counts as unset", async (t) => {
+    const env = { USPTO_API_KEY: KEY, PATENT_FETCH_STORE_DIR: "" };
+    const r = await run({ t, odp: await odpFor({}), env });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(
+      r.outcome.err.message,
+      "--store: required (or --store-dir, or set PATENT_FETCH_STORE_DIR)",
+    );
+  });
+
+  for (const { flags, message } of [
+    { flags: { stores: [""] }, message: "--store: can't be empty" },
+    { flags: { storeDir: "" }, message: "--store-dir: can't be empty" },
+    { flags: { stagingDir: "" }, message: "--staging-dir: can't be empty" },
+  ]) {
+    test(`${message.split(":")[0]} with an empty value is a usage error, not a fallback`, async (t) => {
+      const env = { USPTO_API_KEY: KEY, PATENT_FETCH_STORE_DIR: await tempDir() };
+      const r = await run({ t, odp: await odpFor({}), env, ...flags });
+
+      assert.ok("err" in r.outcome);
+      assert.equal(r.outcome.err.name, "UsageError");
+      assert.equal(r.outcome.err.message, message);
+      assert.deepEqual(r.requests, []);
+    });
+  }
+
+  test("a store on another filesystem with too little space skips the file", async (t) => {
+    const storeDir = await tempDir();
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      storeDir,
+      stat: async (path) => ({ dev: path === storeDir ? 2 : 1 }),
+      statfs: async (path) => ({ bavail: path === storeDir ? 5 : 2 ** 40, bsize: 1 }),
+    });
+
+    assert.deepEqual(r.states, ["ipg240102.zip skipped no-space"]);
+    assert.deepEqual(r.warnings.slice(1), [
+      `ipg240102.zip: ${storeDir} has 5 bytes free, needs ${268_435_456 + ZIP.length}; skipped`,
+    ]);
+    assert.deepEqual(
+      r.requests.filter((q) => q.includes(FILES)),
+      [],
+    );
   });
 
   test("the API key is required, before any request", async (t) => {
@@ -1027,6 +1116,53 @@ describe("download, ledger on", () => {
 
     assert.deepEqual(r.states, ["ipg240102.zip skipped no-space"]);
     assert.deepEqual(await l.records(), []);
+  });
+});
+
+describe("download with a store that has no local path", () => {
+  /** @type {import("../lib/store/store.mjs").Store} */
+  const remote = {
+    kind: "remote",
+    location: "remote://bucket",
+    probe: async () => ({
+      present: false,
+      size: null,
+      record: null,
+      recordError: null,
+      structure: null,
+    }),
+    get: async () => {},
+    put: async () => {},
+  };
+  const open = async () => remote;
+
+  test("a download run needs --staging-dir, checked before the ledger opens", async (t) => {
+    // An empty ledger dir has no host file, so opening it first would stop the run instead.
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      stores: ["remote://bucket"],
+      ledgerDir: await tempDir(),
+      open,
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.name, "UsageError");
+    assert.equal(r.outcome.err.message, "--staging-dir: required with a remote store");
+    assert.deepEqual(r.requests, []);
+  });
+
+  test("a check run needs no staging directory", async (t) => {
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      stores: ["remote://bucket"],
+      check: true,
+      open,
+    });
+
+    assert.deepEqual(r.outcome, { complete: false });
+    assert.deepEqual(r.states, ["ipg240102.zip missing"]);
   });
 });
 
