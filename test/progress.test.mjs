@@ -141,7 +141,7 @@ describe("createReporter: levels", () => {
       [
         "patent-fetch: 53 files in range, 2025-01-07 to 2025-12-30",
         "patent-fetch: PTGRXML listing: fetching",
-        "patent-fetch: PTGRXML listing: HTTP 503; retrying in 5.0s",
+        "patent-fetch: PTGRXML listing: HTTP 503; retrying in 5s",
         "patent-fetch: PTGRXML listing: 1312 files in 14 pages, 18s",
         "patent-fetch: ledger is busy: held by h pid 1; waiting up to 30m",
         "patent-fetch: ipg250107.zip: checking a saved file (1.21 GB)",
@@ -199,6 +199,55 @@ describe("createReporter: levels", () => {
     assert.equal(
       out(),
       '{"date":"2024-01-02","product":"PTGRXML","file":"ipg240102.zip","path":"uspto/ptgrxml/2024/ipg240102.zip","state":"downloaded","at":"2026-11-17T21:48:40.123Z"}\n',
+    );
+  });
+});
+
+describe("createReporter: store retries", () => {
+  /** @type {ProgressEvent} */
+  const retry = {
+    type: "store-retry",
+    location: "s3://patents/raw",
+    file: "ipg240102.zip",
+    failure: "HTTP 500",
+    waitMs: 5000,
+  };
+
+  test("prints the retry line at the default and verbose levels", () => {
+    for (const level of /** @type {const} */ (["default", "verbose"])) {
+      const { reporter, err } = harness({ level });
+      reporter.progress(retry);
+
+      assert.equal(
+        err(),
+        "patent-fetch: ipg240102.zip: s3://patents/raw: HTTP 500; retrying in 5s\n",
+      );
+    }
+  });
+
+  test("a 30 s wait reads 30s", () => {
+    const { reporter, err } = harness();
+    reporter.progress({ ...retry, waitMs: 30_000 });
+
+    assert.equal(
+      err(),
+      "patent-fetch: ipg240102.zip: s3://patents/raw: HTTP 500; retrying in 30s\n",
+    );
+  });
+
+  test("quiet prints nothing", () => {
+    const { reporter, err } = harness({ level: "quiet" });
+    reporter.progress(retry);
+
+    assert.equal(err(), "");
+  });
+
+  test("is yellow when color is on", () => {
+    const { reporter, err } = harness({ color: { out: false, err: true } });
+    reporter.progress(retry);
+
+    assert.ok(
+      err().includes("\x1b[33mipg240102.zip: s3://patents/raw: HTTP 500; retrying in 5s\x1b[39m"),
     );
   });
 });
@@ -457,6 +506,29 @@ describe("createReporter: live line", () => {
     assert.equal(first, `patent-fetch: a.zip: downloading 1.00 kB\n${CLEAR}a.zip 0% 0 B/1.00 kB`);
     // Drawn at 0 by the start, skipped at 100 and 200, drawn at 300 with the speed since 100.
     assert.equal(h.err(), `${first}${CLEAR}a.zip 30% 300 B/1.00 kB 1.00 kB/s`);
+  });
+
+  test("a transfer that starts over after a retry measures its speed from the restart", () => {
+    const h = harness({ tty: true });
+    h.reporter.progress({
+      type: "copy-start",
+      file: "a.zip",
+      size: 1000,
+      from: "/s",
+      to: "s3://b",
+    });
+    for (const [ms, bytes] of [
+      [100, 100],
+      [400, 400],
+      [5400, 100],
+      [5800, 500],
+    ]) {
+      h.time.ms = ms ?? 0;
+      h.reporter.progress({ type: "copy-bytes", file: "a.zip", bytes: bytes ?? 0, size: 1000 });
+    }
+
+    // From the restart at 5.4 s: 400 B in 400 ms.
+    assert.equal(h.err().split(CLEAR).at(-1), "a.zip 50% 500 B/1.00 kB 1.00 kB/s");
   });
 
   test("a warning lands on its own line, and the live line is redrawn below it", () => {
