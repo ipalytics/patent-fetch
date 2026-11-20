@@ -137,11 +137,27 @@ describe("cli: --env", () => {
   test("the ledger reads its directory from the file", async () => {
     const path = await envFile("PATENT_FETCH_LEDGER_DIR=/nonexistent/ledger\n");
 
-    const without = await cli("ledger", "status");
-    const withFile = await cli("ledger", "status", "--env", path);
+    const r = await cliWith({ XDG_STATE_HOME: await tempDir() }, "ledger", "status", "--env", path);
 
-    assert.match(without.stderr, /^patent-fetch: --ledger-dir: required/);
-    assert.doesNotMatch(withFile.stderr, /--ledger-dir: required/);
+    assert.deepEqual(r, {
+      code: 2,
+      stdout: "",
+      stderr:
+        "patent-fetch: no ledger at /nonexistent/ledger/uspto/default; " +
+        "run `patent-fetch ledger init` to create one\n",
+    });
+  });
+
+  test("download reads the file before checking its other flags", async () => {
+    const path = join(await tempDir(), "nope.env");
+
+    const r = await cli("download", "--quiet", "--verbose", "--env", path);
+
+    assert.deepEqual(r, {
+      code: 1,
+      stdout: "",
+      stderr: `patent-fetch: --env: can't read ${path} (ENOENT)\n`,
+    });
   });
 });
 
@@ -515,16 +531,14 @@ describe("cli: download", () => {
     assert.deepEqual(statesOf(stdout), ["held", "held"]);
   });
 
-  test("--env twice is a usage error", async () => {
-    const path = await envFile("");
+  test("the last --env wins", async () => {
+    const first = await envFile(`PATENT_FETCH_STORE_DIR=${await tempDir()}\n`);
+    const last = await envFile(`PATENT_FETCH_STORE_DIR=${await heldStore()}\n`);
 
-    const r = await checkHeld({}, "--env", path, "--env", path);
+    const { code, stdout } = await checkHeld({}, "--env", first, "--env", last);
 
-    assert.deepEqual(r, {
-      code: 1,
-      stdout: "",
-      stderr: "patent-fetch: --env: give it once\n",
-    });
+    assert.equal(code, 0);
+    assert.deepEqual(statesOf(stdout), ["held", "held"]);
   });
 
   test("--check on a fully recorded store prints held lines and exits 0, with no key", async () => {

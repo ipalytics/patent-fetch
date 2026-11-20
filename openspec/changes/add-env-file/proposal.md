@@ -12,7 +12,9 @@ own makes `.env` work from every way the tool is run.
 - `--env <path>` on `download` and every `ledger` subcommand: the commands that read the
   environment. The file's variables fill in what the process environment doesn't set, so the
   process environment wins, as with Node's `--env-file` and under `op run`.
-- Given once. A missing or unreadable file exits 1 with an error starting `--env:`.
+- An empty process variable counts as unset. The file can't set `HOME` or `XDG_STATE_HOME`.
+- Given twice, the last wins. A missing or unreadable file exits 1 with an error starting
+  `--env:`, before any other usage error.
 - Docs replace `node --env-file=.env bin/patent-fetch.mjs` with `patent-fetch --env .env`.
 
 ## Out of scope

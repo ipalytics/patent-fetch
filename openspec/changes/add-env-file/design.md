@@ -34,17 +34,19 @@ returns `{ ...fileVars, ...env }`, a new object. `bin/` passes that object as `e
 - **Precedence: process wins.** Node's `--env-file` and `loadEnvFile` both keep a variable that's
   already set (checked on Node 26). Matching them means `op run --env-file .env.op -- patent-fetch
   ... --env .env` gives `op run`'s resolved secrets priority, and plain settings come from
-  `.env`.
+  `.env`. Unlike Node, an empty process value counts as unset, as it does everywhere else in
+  `lib`, so a stray `USPTO_API_KEY=` in the shell doesn't hide the file's key.
+- **Machine state stays put.** The file can't set `HOME` or `XDG_STATE_HOME`. They place the saved
+  host name, so a project file that set them would make runs with and without `--env` disagree.
 - **No secret-manager checks.** A value is used as written. An unresolved reference such as
   `op://...` isn't detected: it's sent as is and fails upstream. The tool stays neutral about how
   secrets get into the environment.
 
-### A per-command flag, given once
+### A per-command flag
 
-`--env` is an option of `download` and of each `ledger` subcommand, declared with
-`multiple: true` (as `--store` is) so a repeat is caught rather than silently taking the last
-value. It's loaded in each command's `run`, before the action, so it's in place before any check
-that reads `env`, and a load error is an ordinary `UsageError`.
+`--env` is a plain string option of `download` and of each `ledger` subcommand; given twice, the
+last wins, as with other flags. It's loaded first in each command's `run`, so a load error is an
+ordinary `UsageError` that comes before any other, whatever the command.
 
 It's named `--env`, not `--env-file`, because Node (checked on 26.13) scans the whole command
 line, even after the script name, for `--env-file`. It doesn't load a file named there, but it

@@ -31,6 +31,26 @@ describe("loadEnv", () => {
     assert.notEqual(merged, env);
   });
 
+  test("an empty process value counts as unset, so the file fills it in", async () => {
+    const path = await envFile("USPTO_API_KEY=from-file\nPATENT_FETCH_STORE_DIR=/a\n");
+
+    const merged = await loadEnv({ path, env: { USPTO_API_KEY: "", PATENT_FETCH_STORE_DIR: "" } });
+
+    assert.deepEqual(merged, { USPTO_API_KEY: "from-file", PATENT_FETCH_STORE_DIR: "/a" });
+  });
+
+  test("the file can't set HOME or XDG_STATE_HOME", async () => {
+    const path = await envFile(
+      "HOME=/file-home\nXDG_STATE_HOME=/file-state\nPATENT_FETCH_HOST=h\n",
+    );
+
+    const set = await loadEnv({ path, env: { HOME: "/home" } });
+    const unset = await loadEnv({ path, env: {} });
+
+    assert.deepEqual(set, { HOME: "/home", PATENT_FETCH_HOST: "h" });
+    assert.deepEqual(unset, { PATENT_FETCH_HOST: "h" });
+  });
+
   test("a missing file is a usage error starting --env:", async () => {
     const path = join(await tempDir(), "nope.env");
 

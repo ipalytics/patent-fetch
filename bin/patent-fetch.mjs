@@ -87,7 +87,7 @@ const terminalPrompt = () => {
 };
 
 /** @type {Record<string, Option>} */
-const ENV_FILE_OPTION = { env: { type: "string", multiple: true } };
+const ENV_FILE_OPTION = { env: { type: "string" } };
 
 /**
  * The environment for an action: the process environment, filled in from `--env` when given.
@@ -96,17 +96,9 @@ const ENV_FILE_OPTION = { env: { type: "string", multiple: true } };
  * @returns {Promise<Record<string, string | undefined>>}
  */
 const envFor = async (values) => {
-  const paths = strs(values.env);
-  if (paths === undefined) {
-    return process.env;
-  }
+  const path = str(values.env);
 
-  const [path, ...more] = paths;
-  if (path === undefined || more.length > 0) {
-    throw new UsageError("--env: give it once");
-  }
-
-  return loadEnv({ path, env: process.env });
+  return path === undefined ? process.env : loadEnv({ path, env: process.env });
 };
 
 /** @type {Record<string, Option>} */
@@ -345,11 +337,12 @@ Output:
                               2026-11-17T21:48:40Z, except the live line
   -h, --help                  Show this help`,
     run: async ({ values, now }) => {
+      // Read the file first, as the ledger commands do, so it fails before any other usage error.
+      const env = await envFor(values);
       if (values.quiet === true && values.verbose === true) {
         throw new UsageError("--quiet: can't be used with --verbose");
       }
 
-      const env = await envFor(values);
       const reporter = createReporter({
         out: process.stdout,
         err: process.stderr,
