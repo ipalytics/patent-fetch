@@ -9,17 +9,16 @@ adopted, or bad file is treated, so a file already held never spends ODP quota.
 
 ### Requirement: Store directory
 
-The disk store's root SHALL be `--store <location>` or `--store-dir <path>`, else
-`PATENT_FETCH_STORE_DIR`. `--store-dir <path>` is shorthand for `--store <path>`. Passing both, or
-`--store` more than once, SHALL exit 1 with an error starting `--store:`. An empty `--store` or
-`--store-dir` SHALL exit 1 with an error starting with that flag, and an empty
-`PATENT_FETCH_STORE_DIR` counts as unset. A `download` run with no store SHALL exit 1 with an error
-that starts `--store:`, before any request.
+A run's stores SHALL be each `--store <location>` in order; else `--store-dir <path>`, shorthand
+for one `--store <path>`; else the comma-separated `PATENT_FETCH_STORES`, each entry trimmed; else
+`PATENT_FETCH_STORE_DIR`. An empty `PATENT_FETCH_STORES` or `PATENT_FETCH_STORE_DIR` counts as
+unset. A `download` run with no store SHALL exit 1 with an error that starts `--store:`, before
+any request.
 
 #### Scenario: No store directory
 
 - **WHEN** the user runs `patent-fetch download --year 2024` with no `--store`, no `--store-dir`,
-  and no `PATENT_FETCH_STORE_DIR`
+  no `PATENT_FETCH_STORES`, and no `PATENT_FETCH_STORE_DIR`
 - **THEN** stderr has an error starting `--store:`, no request is made, and the exit code is 1
 
 #### Scenario: Flag wins
@@ -32,6 +31,23 @@ that starts `--store:`, before any request.
 - **WHEN** the run passes `--store ./b`
 - **THEN** files are kept under `./b`, as with `--store-dir ./b`
 
+#### Scenario: Flags replace the environment list
+
+- **WHEN** `PATENT_FETCH_STORES` is `./a,s3://bucket/raw` and the run passes `--store ./b`
+- **THEN** the run's only store is the disk store at `./b`
+
+#### Scenario: Stores from the environment
+
+- **WHEN** `PATENT_FETCH_STORES` is `./a, s3://bucket/raw` and the run passes no store flag
+- **THEN** the run's stores are the disk store at `./a`, then the S3 store `s3://bucket/raw`
+
+### Requirement: Store flag errors
+
+Passing both `--store` and `--store-dir`, or two stores of one kind, SHALL exit 1 with an error
+starting `--store:`. An empty `--store` or `--store-dir` SHALL exit 1 with an error starting with
+that flag, and an empty entry in `PATENT_FETCH_STORES` with an error starting `--store:`. Each is
+checked before any request.
+
 #### Scenario: Both flags
 
 - **WHEN** the run passes `--store ./a --store-dir ./b`
@@ -43,11 +59,22 @@ that starts `--store:`, before any request.
 - **THEN** stderr has an error starting `--store:`, no request is made, nothing is kept under `./a`,
   and the exit code is 1
 
+#### Scenario: Two stores of one kind
+
+- **WHEN** the run passes `--store ./a --store ./b`
+- **THEN** stderr has an error starting `--store:`, no request is made, and the exit code is 1
+
+#### Scenario: Empty entry in the environment list
+
+- **WHEN** `PATENT_FETCH_STORES` is `./a,,s3://bucket/raw`
+- **THEN** stderr has an error starting `--store:`, no request is made, and the exit code is 1
+
 ### Requirement: Store locations
 
-`--store` SHALL take a path or a `file:` URL, either naming a disk store. A path is any value with
-no URI scheme, where a scheme is two or more characters before `:`. A scheme the tool doesn't know
-SHALL exit 1 with an error starting `--store:` that names the scheme, before any request.
+`--store` SHALL take a path or a `file:` URL, either naming a disk store, or an `s3:` URL naming an
+S3 store. A path is any value with no URI scheme, where a scheme is two or more characters before
+`:`. A scheme the tool doesn't know SHALL exit 1 with an error starting `--store:` that names the
+scheme, before any request.
 
 #### Scenario: File URL
 
@@ -91,27 +118,50 @@ written only after the file passed the listing size check and the full zip test.
 - **WHEN** `PTGRXML/2024/ipg240102.zip` is recorded
 - **THEN** the record's `path` is `PTGRXML/2024/ipg240102.zip`
 
+### Requirement: S3 locations
+
+An `s3:` location SHALL be `s3://<bucket>[/<prefix>]` with a valid S3 bucket name and no userinfo,
+query, or fragment, else exit 1 with an error starting `--store:` that never includes the
+userinfo.
+
+#### Scenario: Credentials in the location
+
+- **WHEN** the run passes `--store s3://AKID:SECRET@patents/raw`
+- **THEN** stderr has an error starting `--store:` that contains neither `AKID` nor `SECRET`, no
+  request is made, and the exit code is 1
+
 ### Requirement: Staging
 
-A download SHALL be written to `<file>.part` in the staging directory, `--staging-dir` (default
-`<store-dir>/.staging`), and moved into the store only after it passes every check. An empty
-`--staging-dir` SHALL exit 1 with an error starting `--staging-dir:`, before any request. A `.part`
-left by an earlier run SHALL be deleted before that file's next download, which starts from zero.
+A download SHALL be written to `<file>.part` in the staging directory and moved into the store only
+after it passes every check. A `.part` left by an earlier run SHALL be deleted before that file's
+next download, which starts from zero.
 
 #### Scenario: Default staging
 
 - **WHEN** a run downloads a file with `--store-dir ./s` and no `--staging-dir`
 - **THEN** the bytes land in `./s/.staging/` until checked, and only then appear at the store path
 
-#### Scenario: Empty staging flag
-
-- **WHEN** the run passes `--store-dir ./s --staging-dir ""`
-- **THEN** stderr has an error starting `--staging-dir:`, no request is made, and the exit code is 1
-
 #### Scenario: Leftover part file
 
 - **WHEN** staging holds `ipg240102.zip.part` from a crashed run and the file is downloaded again
 - **THEN** the old `.part` is deleted and the download starts from the first byte
+
+### Requirement: Staging directory
+
+The staging directory SHALL be `--staging-dir`, else `PATENT_FETCH_STAGING_DIR`, else
+`<store-dir>/.staging` for the run's disk store. An empty `--staging-dir` SHALL exit 1 with an
+error starting `--staging-dir:`, before any request, and an empty `PATENT_FETCH_STAGING_DIR` counts
+as unset.
+
+#### Scenario: Staging from the environment
+
+- **WHEN** `PATENT_FETCH_STAGING_DIR` is `./t` and a run downloads a file with `--store-dir ./s`
+- **THEN** the bytes land in `./t/` until checked
+
+#### Scenario: Empty staging flag
+
+- **WHEN** the run passes `--store-dir ./s --staging-dir ""`
+- **THEN** stderr has an error starting `--staging-dir:`, no request is made, and the exit code is 1
 
 ### Requirement: No replace on store
 
@@ -205,3 +255,252 @@ its record replaced when the file is next stored.
 
 - **WHEN** a record exists at its path but its file doesn't
 - **THEN** the file is reported `missing` by `--check`, and a download run fetches it
+
+### Requirement: S3 store
+
+`--store s3://<bucket>[/<prefix>]` SHALL name an S3-compatible store, such as Cloudflare R2, at the
+endpoint in `PATENT_FETCH_S3_ENDPOINT`, signing for `PATENT_FETCH_S3_REGION` (default `auto`). With
+no S3 store in the run, the tool SHALL make no cloud requests.
+
+#### Scenario: Default is disk only
+
+- **WHEN** the user downloads a file with only a disk store
+- **THEN** the file is kept on disk and no cloud request is made
+
+#### Scenario: Disk and S3
+
+- **WHEN** the user downloads a file with `--store ./s --store s3://patents/raw`
+- **THEN** the file is kept on disk and in the bucket `patents`
+
+### Requirement: S3 key
+
+An S3 object's key SHALL be the file's disk store path, under the location's prefix when it has
+one.
+
+#### Scenario: Key with a prefix
+
+- **WHEN** `PTGRXML/2024/ipg240102.zip` is uploaded to `s3://patents/raw`
+- **THEN** its key is `raw/uspto/ptgrxml/2024/ipg240102.zip` in the bucket `patents`
+
+### Requirement: S3 credentials
+
+The S3 store's access keys SHALL come from `PATENT_FETCH_S3_ACCESS_KEY_ID` and
+`PATENT_FETCH_S3_SECRET_ACCESS_KEY` only, and SHALL never appear in flags, logs, or error output.
+With an S3 store in the run and any of these or `PATENT_FETCH_S3_ENDPOINT` unset, the run SHALL stop
+before any request, exit 1.
+
+#### Scenario: Missing credentials
+
+- **WHEN** the run has an S3 store and `PATENT_FETCH_S3_SECRET_ACCESS_KEY` isn't set
+- **THEN** no request is made, stderr names `PATENT_FETCH_S3_SECRET_ACCESS_KEY`, and the exit code
+  is 1
+
+### Requirement: Read order across stores
+
+Before any ODP request for a file, the tool SHALL look for it in each of the run's stores, in order.
+ODP SHALL be asked only when no store holds the file.
+
+#### Scenario: In the S3 store only
+
+- **WHEN** the disk store lacks the file and the S3 store holds a verified copy
+- **THEN** the file is pulled from S3 to disk and no ODP request is made
+
+### Requirement: Fill missing stores
+
+A copy held in one store SHALL be copied to each of the run's stores that lacks it, with no ODP
+request, and the file reported `copied`. When the file came from ODP, stores with a local path
+SHALL get it before any other. `--check` SHALL copy nothing, and SHALL report a file held in some
+stores but not all as `missing`.
+
+#### Scenario: Disk has it, S3 doesn't
+
+- **WHEN** the disk store holds a verified copy and the S3 store lacks the file
+- **THEN** the file is uploaded from disk, it's reported `copied`, and no ODP request is made
+
+#### Scenario: Check with a gap in one store
+
+- **WHEN** a `--check` run's disk store holds a verified copy and its S3 store lacks the file
+- **THEN** it's reported `missing` and nothing is uploaded
+
+### Requirement: Bad in any store
+
+When any store's copy of a file is bad, the run SHALL flag it, make no ODP request for it, copy it
+to no other store, go on to other files, and exit 2 at the end.
+
+#### Scenario: Bad on disk, missing in S3
+
+- **WHEN** the disk store's copy is truncated and the S3 store lacks the file
+- **THEN** it's reported `bad`, nothing is uploaded or downloaded, and the run exits 2 at the end
+
+### Requirement: Pulled files are checked
+
+A file copied from the S3 store SHALL land in staging and pass the size check, a sha256 match with
+its object record, and the full zip test before any other store gets it. A pulled file that fails
+SHALL be deleted from staging, and the object SHALL be reported `bad` and left in place.
+
+#### Scenario: Corrupt object
+
+- **WHEN** an object's bytes don't match its record's `sha256`
+- **THEN** nothing is written to disk, the object stays, it's reported `bad`, and no ODP request is
+  made
+
+### Requirement: Bad objects are remembered
+
+With the ledger on, a run SHALL record an object that failed its pull checks with its ETag, and a
+later run SHALL report it `bad` with that reason, without pulling it, while its ETag is unchanged.
+With the ledger off, the warning SHALL say the next run pulls it again.
+
+#### Scenario: Corrupt object, next run
+
+- **WHEN** the ledger is on, the last run found an object bad, and its ETag hasn't changed
+- **THEN** it's reported `bad` with the same reason, and no `get` or ODP request is made for it
+
+#### Scenario: Corrupt object replaced
+
+- **WHEN** the ledger recorded an object bad, and the object at that key now has another ETag
+- **THEN** the run treats it as any other object
+
+### Requirement: Source checked on upload
+
+An upload SHALL hash the bytes it sends and compare them with the record's `sha256`. When they
+differ, no object SHALL be stored, the source copy SHALL be reported `bad` with reason `sha256` and
+left in place, and the run SHALL go on to other files.
+
+#### Scenario: Disk copy rotted
+
+- **WHEN** the disk store's copy of `ipg240102.zip` has its record's size but not its `sha256`, and
+  the S3 store lacks the file
+- **THEN** no object is stored, it's reported `bad` with reason `sha256` naming the disk store, and
+  the run goes on to the next file
+
+### Requirement: Bucket check
+
+The first probe of an S3 store in a run SHALL list at most one key in the bucket, so a mistyped
+bucket stops the run before any file reads as missing. A 404 SHALL stop the run naming the bucket.
+A 403 SHALL stop the run saying the credentials need permission to list the bucket.
+
+#### Scenario: No list permission
+
+- **WHEN** the S3 credentials can read and write objects but not list the bucket
+- **THEN** the run stops with exit 2 before any file is handled, and stderr says the credentials
+  need list permission on the bucket
+
+### Requirement: S3 records
+
+An S3 object SHALL carry the disk record's fields as object metadata, written in the same upload as
+its body, and only for a file that passed the download checks or held-file verification. A file
+pulled to disk SHALL get a record with the object's fields and a new `verifiedat`.
+
+#### Scenario: Metadata matches the sidecar
+
+- **WHEN** a held file with a sidecar is uploaded
+- **THEN** the object's metadata holds the sidecar's `v`, `path`, `filesize`, `sha256`,
+  `lastmodified`, `verifiedat`, and `arrived`
+
+### Requirement: S3 verification
+
+An S3 copy SHALL count as held only when its object size equals its record's `filesize`, checked
+without reading the body. With the product's listing, the record's `filesize` and `lastmodified`
+SHALL also match it, or the copy is `bad` with reason `changed`. An object with a bad record is
+`bad`.
+
+#### Scenario: Size mismatch
+
+- **WHEN** the S3 store holds an object whose size disagrees with its record
+- **THEN** no ODP request is made for it, it's reported `bad`, and the run exits 2 at the end
+
+### Requirement: S3 object without a record
+
+An object at a file's key with no record in its metadata SHALL be reported `bad` with reason
+`record`. The S3 store SHALL NOT adopt it, and the run SHALL NOT replace it.
+
+#### Scenario: Object uploaded by hand
+
+- **WHEN** someone uploaded `ipg240102.zip` to its key with no metadata
+- **THEN** it's reported `bad` with reason `record`, and nothing is uploaded or downloaded for it
+
+### Requirement: No overwrite in S3
+
+An upload SHALL NOT replace an existing object. If an object appears at the key between the probe
+and the upload, the run SHALL leave it, keep the file where it was, and stop, exit 2. The next run
+probes that object.
+
+#### Scenario: Another runner uploaded first
+
+- **WHEN** another machine uploads `ipg240102.zip` while this run is downloading it
+- **THEN** this run's upload is refused, the file stays in staging or on disk, and the run stops
+  with exit 2
+
+### Requirement: Done in every store
+
+A file SHALL count as done only when it's held in every store of the run. A failed upload SHALL
+leave the file where it is and stop the run, exit 2, and the next run SHALL upload it with no ODP
+download. A file downloaded from ODP SHALL still get its `downloaded` line before the stop.
+
+#### Scenario: Upload fails
+
+- **WHEN** a file is downloaded and verified but its upload fails
+- **THEN** stdout has its `downloaded` line, the run stops with exit 2, and the file stays on disk
+  or in staging
+
+### Requirement: Staging-only runs
+
+A download run with no disk store SHALL need `--staging-dir` or `PATENT_FETCH_STAGING_DIR`, else
+exit 1 with an error starting `--staging-dir:`; a `--check` run needs neither. It SHALL stage one
+file at a time, upload it, verify the upload, and then delete the staged copy. A failed upload SHALL
+keep it as a checked copy.
+
+#### Scenario: Small-disk runner
+
+- **WHEN** a run with only an S3 store downloads two files
+- **THEN** each is uploaded and verified, and staging is empty at the end
+
+#### Scenario: Check with only an S3 store
+
+- **WHEN** a `--check` run's only store is `s3://patents/raw` and no staging directory is set
+- **THEN** the run checks the bucket and makes no error about staging
+
+#### Scenario: No staging directory
+
+- **WHEN** the run's only store is `s3://patents/raw` and no staging directory is set
+- **THEN** stderr has an error starting `--staging-dir:`, no request is made, and the exit code is 1
+
+### Requirement: Manual saves with no disk store
+
+When a file is capped and the run has no disk store, the message SHALL say to save the file into a
+disk store and rerun that file's date with that store before the S3 store. That run SHALL adopt the
+file on disk and upload it, with no ODP request.
+
+#### Scenario: New machine, one capped file
+
+- **WHEN** the user saves `ipg240102.zip` at `./tmp-s/uspto/ptgrxml/2024/ipg240102.zip` and runs
+  `download --from 2024-01-02 --to 2024-01-02 --store ./tmp-s --store s3://patents/raw`
+- **THEN** the file is reported `adopted`, it's uploaded with `arrived: "manual"`, and no ODP
+  download is made
+
+### Requirement: Checked copy in staging
+
+A file that passed its download or pull checks SHALL be kept in staging as `<file>`, with its record
+beside it as `<file>.json`, until any store in the run holds it. Before any ODP download of a file
+no store holds, a download run SHALL fill the run's stores from that checked copy, with no ODP
+download.
+`--check` SHALL NOT read staging.
+
+#### Scenario: Upload failed last run
+
+- **WHEN** the last staging-only run downloaded `ipg240102.zip` and its upload failed, and this run
+  uses the same staging directory
+- **THEN** the checked copy is uploaded, it's reported `copied`, staging no longer holds it, and no
+  ODP download is made
+
+### Requirement: Checked copy verification
+
+A checked copy SHALL be used only when its size and sha256 match its record, its record names the
+file's listing path, and its `lastmodified` matches the listing. A copy that fails SHALL be deleted
+with its record and a warning naming the file, and the file treated as missing.
+
+#### Scenario: Corrupt checked copy
+
+- **WHEN** the checked copy's bytes don't match its record's `sha256`
+- **THEN** stderr names the file, the copy and its record are deleted, and the file is downloaded as
+  a missing one
