@@ -29,6 +29,7 @@ patent-fetch download --year 2024 --store ~/patents --check   # report only: no 
 - `USPTO_API_KEY` is the API key. It's read from the environment only, sent only to the API host,
   and never sent to the signed download URL or printed. `--check` needs it only when a file in range
   has no record and so needs a listing.
+- `--env <path>` reads variables from a `.env` file. The process environment wins over the file.
 - `--source` (default `uspto`) is the path's first folder and picks the ledger's rules.
 
 Each file has a record, `<file>.json`, written after the file passes its checks:

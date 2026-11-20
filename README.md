@@ -56,18 +56,18 @@ patent-fetch download --year 2024 --store ~/patents
 patent-fetch download --year 2024 --store ~/patents --check   # report held, missing, bad; fetch nothing
 ```
 
-The tool reads settings only from its environment. [.env.example](.env.example) lists every
-variable. Copy it to `.env` and load it with Node's `--env-file`. Keep secrets as 1Password
+Settings come from the environment. [.env.example](.env.example) lists every variable. Copy it to
+`.env` and pass it with `--env` on `download` or any `ledger` command. Keep secrets as 1Password
 references in `.env.op` for `op run`. A variable already in the environment wins over the file, so
 `op run`'s resolved secrets win over `.env`:
 
 ```sh
-node --env-file=.env bin/patent-fetch.mjs download --year 2024
-op run --env-file .env.op -- node --env-file=.env bin/patent-fetch.mjs download --year 2024
+patent-fetch download --year 2024 --env .env
+op run --env-file .env.op -- patent-fetch download --year 2024 --env .env
 ```
 
-Node's flags can't pass through `npx`, so run the bin with `node`. Node doesn't expand `~` or
-`$VAR` in the file, so use full paths. With everything in `.env.op`, `op run` alone is enough.
+The file isn't expanded (no `~` or `$VAR`), so use full paths. With everything in `.env.op`,
+`op run` alone is enough.
 
 Press Ctrl-C once to stop: the file in flight finishes, and rerunning the same command picks up
 where it left off. See [Stopping and resuming a run](docs/downloads.md#stopping-and-resuming-a-run).

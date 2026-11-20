@@ -14,7 +14,6 @@ no change to `lib/actions/`.
 
 - One flag that works however the tool is started (`npx`, an installed bin, `node bin/...`).
 - The same layering as Node's `--env-file` and `op run`: the process environment wins.
-- A `.env.op` file can't be mistaken for one holding secrets.
 
 **Non-Goals:**
 
@@ -34,35 +33,33 @@ returns `{ ...fileVars, ...env }`, a new object. `bin/` passes that object as `e
   keeps precedence in one line we own and test.
 - **Precedence: process wins.** Node's `--env-file` and `loadEnvFile` both keep a variable that's
   already set (checked on Node 26). Matching them means `op run --env-file .env.op -- patent-fetch
-  ... --env-file .env` gives `op run`'s resolved secrets priority, and plain settings come from
-  `.env`. Passing `.env.op` itself as `--env-file` under `op run` is harmless for the same reason.
-
-### `op://` values that nothing resolved are an error
-
-After merging, any variable that came from the file (not the process) and whose value starts
-`op://` is a usage error: `--env-file: USPTO_API_KEY is a 1Password reference; run under op run
---env-file <path>`. The value isn't printed. Checking only file-sourced values keeps the "one file
-for both" setup working, since there `op run` has already set every reference.
-
-Alternative: ignore such values. Rejected, because `USPTO_API_KEY=op://...` would be sent as the
-API key, and ODP's auth error wouldn't say why.
+  ... --env .env` gives `op run`'s resolved secrets priority, and plain settings come from
+  `.env`.
+- **No secret-manager checks.** A value is used as written. An unresolved reference such as
+  `op://...` isn't detected: it's sent as is and fails upstream. The tool stays neutral about how
+  secrets get into the environment.
 
 ### A per-command flag, given once
 
-`--env-file` is an option of `download` and of each `ledger` subcommand, declared with
+`--env` is an option of `download` and of each `ledger` subcommand, declared with
 `multiple: true` (as `--store` is) so a repeat is caught rather than silently taking the last
 value. It's loaded in each command's `run`, before the action, so it's in place before any check
 that reads `env`, and a load error is an ordinary `UsageError`.
 
-Alternative: a global flag before the subcommand (`patent-fetch --env-file .env download`). That
+It's named `--env`, not `--env-file`, because Node (checked on 26.13) scans the whole command
+line, even after the script name, for `--env-file`. It doesn't load a file named there, but it
+exits 9 with `node: <path>: not found` when the file is missing, before the tool runs. So
+`patent-fetch download --env-file ./nope.env` would never reach the tool's own error.
+
+Alternative: a global flag before the subcommand (`patent-fetch --env .env download`). That
 needs its own parsing in `main` ahead of the subcommand, and the per-command help already lists
 every flag a command takes. Deferred until a command with no use for it would want it.
 
 ### Help and docs
 
-Each taking command's help lists `--env-file <path>`, saying the process environment wins. The
+Each taking command's help lists `--env <path>`, saying the process environment wins. The
 README replaces the `node --env-file=.env bin/patent-fetch.mjs` lines from `add-store-seam` with
-`patent-fetch --env-file .env` and the `op run` layering. `.env.example`'s header says the same.
+`patent-fetch --env .env` and the `op run` layering. `.env.example`'s header says the same.
 
 ### Quota and cost
 
@@ -77,4 +74,5 @@ README replaces the `node --env-file=.env bin/patent-fetch.mjs` lines from `add-
 - [`parseEnv`'s grammar differs from a shell's] → It's Node's documented `.env` format, the same
   as `node --env-file`, so the docs' interim route and this flag read a file the same way. The docs
   say there's no `~` or `$VAR` expansion.
-- [A value legitimately starts `op://`] → No variable the tool reads takes such a value.
+- [A file passed as `--env` holds unresolved `op://` references] → The key is sent as written and
+  ODP rejects it. Accepted, to keep 1Password out of the tool.

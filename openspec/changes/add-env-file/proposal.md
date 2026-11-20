@@ -9,22 +9,19 @@ own makes `.env` work from every way the tool is run.
 
 ## What Changes
 
-- `--env-file <path>` on `download` and every `ledger` subcommand: the commands that read the
+- `--env <path>` on `download` and every `ledger` subcommand: the commands that read the
   environment. The file's variables fill in what the process environment doesn't set, so the
   process environment wins, as with Node's `--env-file` and under `op run`.
-- Given once. A missing or unreadable file exits 1 with an error starting `--env-file:`.
-- A value that is a 1Password reference (`op://...`) and isn't overridden by the process
-  environment exits 1, telling the user to run under `op run`. This stops a `.env.op` file from
-  being read as if it held the secrets.
-- Docs replace `node --env-file=.env bin/patent-fetch.mjs` with `patent-fetch --env-file .env`.
+- Given once. A missing or unreadable file exits 1 with an error starting `--env:`.
+- Docs replace `node --env-file=.env bin/patent-fetch.mjs` with `patent-fetch --env .env`.
 
 ## Out of scope
 
 - Loading a file with no flag, such as `.env` in the current directory.
-- More than one `--env-file`, and variable expansion (`$VAR`, `~`) inside the file.
+- More than one `--env`, and variable expansion (`$VAR`, `~`) inside the file.
 - `list`, which reads no environment variables, and the color variables (`NO_COLOR`,
   `FORCE_COLOR`), which keep coming from the process environment only.
-- Resolving `op://` references in the tool. `op run` does that.
+- Detecting or resolving secret-manager references such as `op://`. `op run` resolves them.
 
 ## Depends on
 
@@ -38,7 +35,7 @@ None.
 
 ### Modified Capabilities
 
-- `cli`: a new requirement for `--env-file`: which commands take it, precedence, and its errors.
+- `cli`: a new requirement for `--env`: which commands take it, precedence, and its errors.
 
 ## Impact
 
