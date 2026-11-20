@@ -4,11 +4,13 @@
 
 ### Requirement: Store directory
 
-A run's stores SHALL be each `--store <location>` in order, with `--store-dir <path>` as shorthand
-for `--store <path>`; with no store flag, the comma-separated `PATENT_FETCH_STORES`; else
-`PATENT_FETCH_STORE_DIR`. A run SHALL take at most one store of each kind, else exit 1 with an error
+A run's stores SHALL be each `--store <location>` in order; else `--store-dir <path>`, shorthand
+for one `--store <path>`; else the comma-separated `PATENT_FETCH_STORES`, each entry trimmed; else
+`PATENT_FETCH_STORE_DIR`. Passing both `--store` and `--store-dir` SHALL exit 1 with an error
+starting `--store:`. A run SHALL take at most one store of each kind, else exit 1 with an error
 starting `--store:`. An empty `--store` or `--store-dir` SHALL exit 1 with an error starting with
-that flag, and an empty `PATENT_FETCH_STORE_DIR` counts as unset. A `download` run with no store
+that flag, and an empty entry in `PATENT_FETCH_STORES` with an error starting `--store:`. An empty
+`PATENT_FETCH_STORES` or `PATENT_FETCH_STORE_DIR` counts as unset. A `download` run with no store
 SHALL exit 1 with an error that starts `--store:`, before any request.
 
 #### Scenario: No store directory
@@ -47,6 +49,71 @@ SHALL exit 1 with an error that starts `--store:`, before any request.
 
 - **WHEN** the run passes `--store ./a --store ./b`
 - **THEN** stderr has an error starting `--store:`, no request is made, and the exit code is 1
+
+#### Scenario: Stores from the environment
+
+- **WHEN** `PATENT_FETCH_STORES` is `./a, s3://bucket/raw` and the run passes no store flag
+- **THEN** the run's stores are the disk store at `./a`, then the S3 store `s3://bucket/raw`
+
+#### Scenario: Empty entry in the environment list
+
+- **WHEN** `PATENT_FETCH_STORES` is `./a,,s3://bucket/raw`
+- **THEN** stderr has an error starting `--store:`, no request is made, and the exit code is 1
+
+### Requirement: Store locations
+
+`--store` SHALL take a path or a `file:` URL, either naming a disk store, or an `s3:` URL naming an
+S3 store. A path is any value with no URI scheme, where a scheme is two or more characters before
+`:`. A scheme the tool doesn't know SHALL exit 1 with an error starting `--store:` that names the
+scheme, before any request. An `s3:` location SHALL be `s3://<bucket>[/<prefix>]` with a valid S3
+bucket name and no userinfo, query, or fragment, else exit 1 with an error starting `--store:`
+that never includes the userinfo.
+
+#### Scenario: File URL
+
+- **WHEN** the run passes `--store file:///Volumes/pat/store`
+- **THEN** files are kept under `/Volumes/pat/store`
+
+#### Scenario: Unknown scheme
+
+- **WHEN** the run passes `--store ftp://host/store`
+- **THEN** stderr has an error starting `--store:` that names `ftp`, no request is made, and the
+  exit code is 1
+
+#### Scenario: Credentials in the location
+
+- **WHEN** the run passes `--store s3://AKID:SECRET@patents/raw`
+- **THEN** stderr has an error starting `--store:` that contains neither `AKID` nor `SECRET`, no
+  request is made, and the exit code is 1
+
+### Requirement: Staging
+
+A download SHALL be written to `<file>.part` in the staging directory and moved into the store only
+after it passes every check. The staging directory SHALL be `--staging-dir`, else
+`PATENT_FETCH_STAGING_DIR`, else `<store-dir>/.staging` for the run's disk store. An empty
+`--staging-dir` SHALL exit 1 with an error starting `--staging-dir:`, before any request, and an
+empty `PATENT_FETCH_STAGING_DIR` counts as unset. A `.part` left by an earlier run SHALL be deleted
+before that file's next download, which starts from zero.
+
+#### Scenario: Default staging
+
+- **WHEN** a run downloads a file with `--store-dir ./s` and no `--staging-dir`
+- **THEN** the bytes land in `./s/.staging/` until checked, and only then appear at the store path
+
+#### Scenario: Staging from the environment
+
+- **WHEN** `PATENT_FETCH_STAGING_DIR` is `./t` and a run downloads a file with `--store-dir ./s`
+- **THEN** the bytes land in `./t/` until checked
+
+#### Scenario: Empty staging flag
+
+- **WHEN** the run passes `--store-dir ./s --staging-dir ""`
+- **THEN** stderr has an error starting `--staging-dir:`, no request is made, and the exit code is 1
+
+#### Scenario: Leftover part file
+
+- **WHEN** staging holds `ipg240102.zip.part` from a crashed run and the file is downloaded again
+- **THEN** the old `.part` is deleted and the download starts from the first byte
 
 ## ADDED Requirements
 
@@ -102,13 +169,19 @@ ODP SHALL be asked only when no store holds the file.
 ### Requirement: Fill missing stores
 
 A copy held in one store SHALL be copied to each of the run's stores that lacks it, with no ODP
-request. `--check` SHALL copy nothing, and SHALL report a file held in some stores but not all as
-`missing`.
+request, and the file reported `copied`. When the file came from ODP, stores with a local path
+SHALL get it before any other. `--check` SHALL copy nothing, and SHALL report a file held in some
+stores but not all as `missing`.
 
 #### Scenario: Disk has it, S3 doesn't
 
 - **WHEN** the disk store holds a verified copy and the S3 store lacks the file
-- **THEN** the file is uploaded from disk and no ODP request is made
+- **THEN** the file is uploaded from disk, it's reported `copied`, and no ODP request is made
+
+#### Scenario: Check with a gap in one store
+
+- **WHEN** a `--check` run's disk store holds a verified copy and its S3 store lacks the file
+- **THEN** it's reported `missing` and nothing is uploaded
 
 ### Requirement: Bad in any store
 
@@ -191,14 +264,20 @@ request.
 
 ### Requirement: Staging-only runs
 
-A run with no disk store SHALL need `--staging-dir` or `PATENT_FETCH_STAGING_DIR`, else exit 1 with
-an error starting `--staging-dir:`. It SHALL keep at most one file in staging, upload it, verify the
-upload, and then delete the staged copy. A failed upload SHALL keep the staged copy.
+A download run with no disk store SHALL need `--staging-dir` or `PATENT_FETCH_STAGING_DIR`, else
+exit 1 with an error starting `--staging-dir:`; a `--check` run needs neither. It SHALL stage one
+file at a time, upload it, verify the upload, and then delete the staged copy. A failed upload SHALL
+keep it as a checked copy.
 
 #### Scenario: Small-disk runner
 
 - **WHEN** a run with only an S3 store downloads two files
 - **THEN** each is uploaded and verified, and staging is empty at the end
+
+#### Scenario: Check with only an S3 store
+
+- **WHEN** a `--check` run's only store is `s3://patents/raw` and no staging directory is set
+- **THEN** the run checks the bucket and makes no error about staging
 
 #### Scenario: No staging directory
 
@@ -217,3 +296,29 @@ file on disk and upload it, with no ODP request.
   `download --from 2024-01-02 --to 2024-01-02 --store ./tmp-s --store s3://patents/raw`
 - **THEN** the file is reported `adopted`, it's uploaded with `arrived: "manual"`, and no ODP
   download is made
+
+### Requirement: Checked copy in staging
+
+A file that passed its download or pull checks SHALL be kept in staging at its store path, with its
+record beside it, until any store in the run holds it. Before any ODP request for a file no store
+holds, a download run SHALL fill the run's stores from that checked copy, with no ODP request.
+`--check` SHALL NOT read staging.
+
+#### Scenario: Upload failed last run
+
+- **WHEN** the last staging-only run downloaded `ipg240102.zip` and its upload failed, and this run
+  uses the same staging directory
+- **THEN** the checked copy is uploaded, it's reported `copied`, staging no longer holds it, and no
+  ODP request is made
+
+### Requirement: Checked copy verification
+
+A checked copy SHALL be used only when its size and sha256 match its record, its record names the
+file's listing path, and its `lastmodified` matches the listing. A copy that fails SHALL be deleted
+with its record and a warning naming the file, and the file treated as missing.
+
+#### Scenario: Corrupt checked copy
+
+- **WHEN** the checked copy's bytes don't match its record's `sha256`
+- **THEN** stderr names the file, the copy and its record are deleted, and the file is downloaded as
+  a missing one

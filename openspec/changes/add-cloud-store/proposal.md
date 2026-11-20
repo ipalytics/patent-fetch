@@ -21,7 +21,9 @@ Builds on `add-download` (layout, records, staging, and the probe and judge flow
 - The S3 object's key is the disk store path under the optional prefix, and its record is the disk
   sidecar's fields as object metadata.
 - The disk store becomes optional. A run with only an S3 store keeps one file at a time in staging
-  (`--staging-dir` or `PATENT_FETCH_STAGING_DIR`) and deletes it after a verified upload.
+  (`--staging-dir` or `PATENT_FETCH_STAGING_DIR`) and deletes it after a verified upload. A checked
+  file whose upload fails stays in staging, and the next run uploads it with no ODP request.
+- A file filled from another store reports the new state `copied`, which counts as done.
 - Only the disk store adopts a hand-saved file. A machine with no disk store gets a capped file into
   the S3 store with a short run that adds a disk store for that file's date: the file is adopted on
   disk, then uploaded.
@@ -46,7 +48,10 @@ None.
 
 - `file-stores`: a run's stores become an ordered list, and the change adds the S3 store, its keys,
   records, verification, and credentials, read order and filling across stores, done in every
-  store, staging-only runs, and the manual-save route for machines with no disk store.
+  store, staging-only runs, checked copies in staging, and the manual-save route for machines with
+  no disk store.
+- `file-download`: the `copied` state, `--check` across stores, and progress and stall handling for
+  copies between stores.
 
 ## Impact
 
