@@ -588,6 +588,19 @@ describe("s3 store retries", () => {
     assert.deepEqual(events, []);
   });
 
+  test("a status past 5xx is not retried", async () => {
+    const { bucket, store, sleeps } = open();
+    s3.fail("HEAD", `${bucket}/${REL}`, 600);
+
+    await assert.rejects(store.probe({ source: "uspto", path: PATH }), {
+      name: "StopError",
+      message: `s3://${bucket}/${REL}: HEAD failed with HTTP 600; stopped the run`,
+    });
+
+    assert.equal(count(bucket, "HEAD"), 1);
+    assert.deepEqual(sleeps, []);
+  });
+
   test("a missing bucket is not retried", async () => {
     const { bucket, store, sleeps } = open();
     s3.fail("GET", bucket, 404);
