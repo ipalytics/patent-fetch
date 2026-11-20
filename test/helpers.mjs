@@ -460,7 +460,10 @@ export const fakeS3 = async ({
     }
 
     /** @type {Record<string, string>} */
-    const headers = { "content-length": String(found.body.length) };
+    const headers = {
+      "content-length": String(found.body.length),
+      etag: `"${createHash("md5").update(found.body).digest("hex")}"`,
+    };
     for (const [name, value] of Object.entries(found.meta)) {
       headers[`x-amz-meta-${name}`] = value;
     }
@@ -480,6 +483,13 @@ export const fakeS3 = async ({
      * @param {number} status
      */
     fail: (method, key, status) => failures.set(`${method} ${key}`, status),
+    /**
+     * Stop failing what `fail` scripted.
+     *
+     * @param {string} method
+     * @param {string} key `<bucket>/<key>`
+     */
+    heal: (method, key) => failures.delete(`${method} ${key}`),
     /**
      * @param {string} method
      * @param {string} key `<bucket>/<key>`

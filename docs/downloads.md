@@ -131,7 +131,7 @@ times a file is fetched. See [ledger.md](ledger.md).
 | Reason       | Meaning                                                                                                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | `size`       | The file's size differs from its record (or, with no record, from the listing).                                                             |
-| `sha256`     | A copy pulled from an S3 store doesn't match its record's hash. The object is left in place.                                                |
+| `sha256`     | A copy's bytes don't match its record's hash, found when it's pulled from S3 or uploaded. The copy is left in place.                        |
 | `zip`        | The zip is truncated or damaged, or failed the full test.                                                                                   |
 | `zip-method` | An entry uses a compression method the checker doesn't support (only stored and deflate).                                                   |
 | `record`     | The record is unreadable, invalid, or for another file (its `path` differs), or an S3 object has no record in its metadata.                 |
@@ -151,6 +151,10 @@ the object's metadata (`x-amz-meta-sha256` and so on), written in the same uploa
 | `PATENT_FETCH_S3_ACCESS_KEY_ID`     | Access key id. Secret: keep it in `.env.op`, never in a flag or URL |
 | `PATENT_FETCH_S3_SECRET_ACCESS_KEY` | Secret access key. Secret, as above                                 |
 
+The keys need to read, write, and list objects in the bucket. The first probe lists the bucket, so a
+mistyped bucket stops the run before files read as missing; a refused listing stops it too. On R2,
+an "Object Read & Write" token scoped to the bucket is enough.
+
 A run can have one disk store and one S3 store, in the order given. For each file, it checks every
 store first. A copy held in one fills the others, with no ODP request, and the file reports
 `copied`. ODP is asked only when no store holds the file. Put the disk store first: it's read first,
@@ -169,7 +173,10 @@ op run --env-file .env.op -- patent-fetch download --year 2024 --store s3://pate
 - An object uploaded outside the tool has no record and is flagged `bad` (`record`). Upload through
   the tool instead.
 - A copy pulled from S3 lands in staging and gets the full checks (size, sha256, zip test) before it
-  goes on disk.
+  goes on disk. With the ledger on, a copy that fails is recorded with its ETag, and later runs flag
+  it with no pull until the object is replaced. With it off, each run pulls it again.
+- An upload hashes what it sends. A disk copy whose bytes no longer match its record is flagged
+  `bad` (`sha256`), nothing is uploaded, and the run goes on.
 - A run with no disk store needs `--staging-dir` or `PATENT_FETCH_STAGING_DIR`. A file that passed
   its checks is kept there as `<file>` and `<file>.json` until a store holds it, so a failed upload
   costs no second download. Keep the same staging directory across runs; the next run uploads it.

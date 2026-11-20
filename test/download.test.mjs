@@ -5,6 +5,7 @@ import { join, relative } from "node:path";
 import { describe, test } from "node:test";
 
 import { download, summarize } from "../lib/actions/download.mjs";
+import { SourceMismatchError } from "../lib/errors.mjs";
 import { hashFile } from "../lib/store/disk.mjs";
 import { openStore } from "../lib/store/registry.mjs";
 import { writeRecord } from "../lib/store/record.mjs";
@@ -75,6 +76,27 @@ const hold = async ({ storeDir, path, bytes = ZIP, record = true, lastmodified =
       },
     });
   }
+};
+
+/**
+ * A ledger with host `a`'s file holding `records`.
+ *
+ * @param {object[]} [records]
+ */
+const ledger = async (records = []) => {
+  const root = await tempDir();
+  const file = join(root, "uspto", "default", "attempts.a.jsonl");
+  await put({ path: file, text: jsonl(records) });
+  return {
+    root,
+    /** @returns {Promise<Record<string, unknown>[]>} */
+    records: async () =>
+      (await readFile(file, "utf8"))
+        .trimEnd()
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => JSON.parse(l)),
+  };
 };
 
 /**
@@ -821,27 +843,6 @@ describe("download, ledger off", () => {
 });
 
 describe("download, ledger on", () => {
-  /**
-   * A ledger with host `a`'s file holding `records`.
-   *
-   * @param {object[]} [records]
-   */
-  const ledger = async (records = []) => {
-    const root = await tempDir();
-    const file = join(root, "uspto", "default", "attempts.a.jsonl");
-    await put({ path: file, text: jsonl(records) });
-    return {
-      root,
-      /** @returns {Promise<Record<string, unknown>[]>} */
-      records: async () =>
-        (await readFile(file, "utf8"))
-          .trimEnd()
-          .split("\n")
-          .filter(Boolean)
-          .map((l) => JSON.parse(l)),
-    };
-  };
-
   /** @param {number} n */
   const okAttempts = (n) =>
     Array.from({ length: n }, (_, i) => [
@@ -1405,9 +1406,13 @@ describe("download across stores", () => {
    * An in-memory store with no local path, as S3 is, that logs its writes.
    *
    * @param {{
-   *   objects?: Map<string, { bytes: Buffer, record: import("../lib/store/record.mjs").FileRecord | null }>,
+   *   objects?: Map<string, {
+   *     bytes: Buffer,
+   *     record: import("../lib/store/record.mjs").FileRecord | null,
+   *     etag?: string,
+   *   }>,
    *   putError?: Error,
-   * }} [opts]
+   * }} [opts] an object's `etag` is reported by `probe`
    */
   const memory = ({ objects = new Map(), putError } = {}) => {
     /** @type {string[]} */
@@ -1428,6 +1433,7 @@ describe("download across stores", () => {
           record: object.record,
           recordError: object.record ? null : "no record in object metadata",
           structure: null,
+          ...(object.etag && { etag: object.etag }),
         };
       },
       get: async ({ rel, to }) => {
@@ -1443,7 +1449,12 @@ describe("download across stores", () => {
           throw Object.assign(new Error("HTTP 412"), { code: "EEXIST" });
         }
 
-        objects.set(rel, { bytes: await readFile(from), record });
+        const bytes = await readFile(from);
+        const sha256 = createHash("sha256").update(bytes).digest("hex");
+        if (sha256 !== record.sha256) {
+          throw new SourceMismatchError({ from, sha256, expected: record.sha256 });
+        }
+        objects.set(rel, { bytes, record });
       },
     };
 
@@ -1543,6 +1554,107 @@ describe("download across stores", () => {
     assert.equal(mem.objects.get(REL)?.record, record);
     assert.equal(await exists(join(storeDir, REL)), false);
     assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+  });
+
+  test("a bad pull is recorded in the ledger, and not pulled again while its ETag holds", async (t) => {
+    const storeDir = await tempDir();
+    const l = await ledger();
+    const bad = { bytes: ZIP, record: { ...RECORD, sha256: "0".repeat(64) }, etag: '"e1"' };
+    const mem = memory({ objects: new Map([[REL, bad]]) });
+    const again = { t, stores: [storeDir, "mem://b"], open: opener({ mem }), ledgerDir: l.root };
+
+    const first = await run({ ...again, odp: await odpFor({}) });
+    const second = await run({ ...again, odp: await odpFor({}) });
+    const check = await run({ ...again, odp: await odpFor({}), check: true });
+
+    assert.deepEqual(first.states, ["ipg240102.zip bad sha256"]);
+    assert.deepEqual(second.states, ["ipg240102.zip bad sha256"]);
+    assert.deepEqual(check.states, ["ipg240102.zip bad sha256"]);
+    assert.deepEqual(mem.log, [`get ${REL}`]);
+    const detail = `copied sha256 ${ZIP_SHA}, record says ${"0".repeat(64)}`;
+    assert.deepEqual(
+      (await l.records()).map(({ id: _id, ...r }) => r),
+      [
+        {
+          v: 1,
+          type: "bad",
+          at: NOW,
+          location: "mem://b",
+          path: REL,
+          etag: '"e1"',
+          reason: "sha256",
+          detail,
+        },
+      ],
+    );
+    assert.deepEqual(second.warnings, [
+      `ipg240102.zip: bad (sha256) in mem://b: ${detail} (found at ${NOW}, and the object hasn't changed); left in place`,
+    ]);
+    assert.deepEqual(second.requests, []);
+  });
+
+  test("a recorded bad copy is checked again once its ETag changes", async (t) => {
+    const storeDir = await tempDir();
+    const l = await ledger();
+    const objects = new Map([
+      [REL, { bytes: ZIP, record: { ...RECORD, sha256: "0".repeat(64) }, etag: '"e1"' }],
+    ]);
+    const mem = memory({ objects });
+    const again = { t, stores: [storeDir, "mem://b"], open: opener({ mem }), ledgerDir: l.root };
+
+    await run({ ...again, odp: await odpFor({}) });
+    objects.set(REL, { bytes: ZIP, record: RECORD, etag: '"e2"' });
+    const r = await run({ ...again, odp: await odpFor({}) });
+
+    assert.deepEqual(r.states, ["ipg240102.zip copied"]);
+    assert.deepEqual(mem.log, [`get ${REL}`, `get ${REL}`, `put disk ${REL}`]);
+    assert.deepEqual(await readFile(join(storeDir, REL)), ZIP);
+  });
+
+  test("with no ledger, a bad pull warns that the next run pulls it again", async (t) => {
+    const storeDir = await tempDir();
+    const record = { ...RECORD, sha256: "0".repeat(64) };
+    const mem = memory({ objects: new Map([[REL, { bytes: ZIP, record, etag: '"e1"' }]]) });
+
+    const r = await run({
+      t,
+      odp: await odpFor({}),
+      stores: [storeDir, "mem://b"],
+      open: opener({ mem }),
+    });
+
+    assert.deepEqual(r.warnings, [
+      "ledger off; per-file download quota is not tracked",
+      `ipg240102.zip: bad (sha256) in mem://b: copied sha256 ${ZIP_SHA}, record says ${"0".repeat(64)}; left in place`,
+      "ipg240102.zip: with no ledger, the next run pulls the copy in mem://b again",
+    ]);
+  });
+
+  test("a disk copy whose bytes no longer match its record is flagged on upload, and the run goes on", async (t) => {
+    const storeDir = await tempDir();
+    const rotted = Buffer.from(ZIP);
+    rotted[50] = (rotted[50] ?? 0) ^ 0xff;
+    await hold({ storeDir, path: G0102, bytes: rotted });
+    await hold({ storeDir, path: G0109 });
+    const mem = memory();
+
+    const r = await run({
+      t,
+      odp: await odpFor({}),
+      stores: [storeDir, "mem://b"],
+      open: opener({ mem }),
+      range: TWO_WEEKS,
+    });
+
+    const sha256 = createHash("sha256").update(rotted).digest("hex");
+    assert.deepEqual(r.states, ["ipg240102.zip bad sha256", "ipg240109.zip copied"]);
+    assert.deepEqual(r.warnings, [
+      "ledger off; per-file download quota is not tracked",
+      `ipg240102.zip: bad (sha256) in ${storeDir}: ${join(storeDir, REL)}: read sha256 ${sha256}, record says ${ZIP_SHA}; left in place`,
+    ]);
+    assert.deepEqual(r.requests, []);
+    assert.deepEqual([...mem.objects.keys()], [storeFile(G0109)]);
+    assert.deepEqual(await readFile(join(storeDir, REL)), rotted);
   });
 
   test("bad on disk and missing elsewhere: flagged, nothing copied or downloaded", async (t) => {
@@ -1665,7 +1777,11 @@ describe("download across stores", () => {
       first.outcome.err.message,
       `ipg240102.zip: copy to mem://b failed (HTTP 500); kept the file at ${join(storeDir, REL)} and stopped the run. The next run copies it with no download`,
     );
-    assert.deepEqual(first.states, []);
+    assert.deepEqual(first.states, ["ipg240102.zip downloaded"]);
+    assert.deepEqual(
+      first.events.filter((e) => e.type === "download-done"),
+      [{ type: "download-done", file: "ipg240102.zip", bytes: ZIP.length }],
+    );
     assert.deepEqual(second.states, ["ipg240102.zip copied"]);
     assert.deepEqual(second.requests, []);
   });

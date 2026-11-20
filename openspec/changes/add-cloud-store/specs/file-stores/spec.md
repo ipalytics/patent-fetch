@@ -205,6 +205,47 @@ SHALL be deleted from staging, and the object SHALL be reported `bad` and left i
 - **THEN** nothing is written to disk, the object stays, it's reported `bad`, and no ODP request is
   made
 
+### Requirement: Bad objects are remembered
+
+With the ledger on, a run SHALL record an object that failed its pull checks with its ETag, and a
+later run SHALL report it `bad` with that reason, without pulling it, while its ETag is unchanged.
+With the ledger off, the warning SHALL say the next run pulls it again.
+
+#### Scenario: Corrupt object, next run
+
+- **WHEN** the ledger is on, the last run found an object bad, and its ETag hasn't changed
+- **THEN** it's reported `bad` with the same reason, and no `get` or ODP request is made for it
+
+#### Scenario: Corrupt object replaced
+
+- **WHEN** the ledger recorded an object bad, and the object at that key now has another ETag
+- **THEN** the run treats it as any other object
+
+### Requirement: Source checked on upload
+
+An upload SHALL hash the bytes it sends and compare them with the record's `sha256`. When they
+differ, no object SHALL be stored, the source copy SHALL be reported `bad` with reason `sha256` and
+left in place, and the run SHALL go on to other files.
+
+#### Scenario: Disk copy rotted
+
+- **WHEN** the disk store's copy of `ipg240102.zip` has its record's size but not its `sha256`, and
+  the S3 store lacks the file
+- **THEN** no object is stored, it's reported `bad` with reason `sha256` naming the disk store, and
+  the run goes on to the next file
+
+### Requirement: Bucket check
+
+The first probe of an S3 store in a run SHALL list at most one key in the bucket, so a mistyped
+bucket stops the run before any file reads as missing. A 404 SHALL stop the run naming the bucket.
+A 403 SHALL stop the run saying the credentials need permission to list the bucket.
+
+#### Scenario: No list permission
+
+- **WHEN** the S3 credentials can read and write objects but not list the bucket
+- **THEN** the run stops with exit 2 before any file is handled, and stderr says the credentials
+  need list permission on the bucket
+
 ### Requirement: S3 records
 
 An S3 object SHALL carry the disk record's fields as object metadata, written in the same upload as
@@ -254,13 +295,14 @@ probes that object.
 ### Requirement: Done in every store
 
 A file SHALL count as done only when it's held in every store of the run. A failed upload SHALL
-leave the file where it is and report it not done, and the next run SHALL upload it with no ODP
-download.
+leave the file where it is and stop the run, exit 2, and the next run SHALL upload it with no ODP
+download. A file downloaded from ODP SHALL still get its `downloaded` line before the stop.
 
 #### Scenario: Upload fails
 
 - **WHEN** a file is downloaded and verified but its upload fails
-- **THEN** the run reports it not done and the file stays on disk or in staging
+- **THEN** stdout has its `downloaded` line, the run stops with exit 2, and the file stays on disk
+  or in staging
 
 ### Requirement: Staging-only runs
 

@@ -98,6 +98,25 @@ live ODP or R2 calls.
       for a file any store holds and verifies), `EEXIST` races, staging cleanup, and secrets never
       printed. Fix findings, and run `npm run check`
 
+## 7. Review fixes
+
+- [x] 7.1 Hash the bytes `put` sends in the S3 store, and throw a `SourceMismatchError` (storing
+      nothing) when they don't match the record. The core flags the source copy `bad` (`sha256`)
+      and goes on. Verify with "Disk copy rotted"
+- [x] 7.2 Send `download-done` once the download passes its checks, and emit `downloaded` before a
+      failed copy to a store stops the run. Verify with "Upload fails after a download"
+- [x] 7.3 Add the ledger's `bad` record (`location`, `path`, `etag`, `reason`, `detail`), an `etag`
+      on S3 probes, a `bad` append when a pull fails its checks, and a read that flags a recorded
+      copy with the same ETag before any pull. With the ledger off, warn that the next run pulls it
+      again. Verify with "Corrupt object, next run", "Corrupt object replaced", and "Read by
+      another host"
+- [x] 7.4 Say that the credentials need list permission when the bucket check gets a 403, and
+      document it. Verify with "No list permission"
+- [x] 7.5 Retry the bucket check on a later probe after a failed one; sign normalized header values
+      but send them as given, and have the S3 `put` refuse a record value HTTP would trim
+- [x] 7.6 Probe a file's stores in parallel; share one progress helper for `download-done` and
+      `copy-done`; add `copied` to `download`'s `@returns` doc. Run `npm run check`
+
 ## Workflow follow-up
 
 - Live checks (Ryan, via `op run --env-file .env.op -- ...`): a one-date download into a disk store

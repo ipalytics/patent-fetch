@@ -12,6 +12,8 @@ const BODY = Buffer.from("zip bytes, pretend ".repeat(1000));
 const SECRET = "test-secret-key";
 /** sha256 of `BODY` */
 const BODY_SHA = "6ca7063b1901c25076484aa40cbc5e895c2fceb3688c26783896fa02b733d881";
+/** The fake's ETag for `BODY`: its md5, quoted */
+const BODY_ETAG = '"10046ac0062c0c25afc8951ffab0d54e"';
 
 const s3 = await fakeS3();
 after(() => s3.close());
@@ -191,6 +193,7 @@ describe("s3 store put and probe", () => {
       record: record(),
       recordError: null,
       structure: null,
+      etag: BODY_ETAG,
     });
   });
 
@@ -215,6 +218,7 @@ describe("s3 store put and probe", () => {
       record: null,
       recordError: "no record in object metadata",
       structure: null,
+      etag: BODY_ETAG,
     });
   });
 
@@ -273,7 +277,10 @@ describe("s3 store put and probe", () => {
     const { store } = open({ env: { ...ENV, PATENT_FETCH_S3_SECRET_ACCESS_KEY: "wrong-secret" } });
 
     await assert.rejects(store.probe({ source: "uspto", path: PATH }), (err) => {
-      assert.match(/** @type {Error} */ (err).message, /GET failed with HTTP 403/);
+      assert.match(
+        /** @type {Error} */ (err).message,
+        /listing the bucket was refused \(HTTP 403\); check the credentials/,
+      );
       assert.equal(/** @type {Error} */ (err).message.includes("wrong-secret"), false);
       return true;
     });
@@ -310,21 +317,35 @@ describe("s3 store put and probe", () => {
     });
   });
 
-  test("an upload whose bytes don't match the record's sha256 is refused by the server", async () => {
+  test("an upload whose bytes don't match the record's sha256 stores nothing", async () => {
+    const { bucket, store } = open();
+    const from = await staged();
+
+    await assert.rejects(
+      store.put({ rel: REL, from, record: { ...record(), sha256: "b".repeat(64) } }),
+      {
+        name: "SourceMismatchError",
+        message: `${from}: read sha256 ${BODY_SHA}, record says ${"b".repeat(64)}`,
+      },
+    );
+    assert.equal(s3.objects.has(`${bucket}/${REL}`), false);
+  });
+
+  test("put rejects a record value S3 would trim, before any request", async () => {
     const { bucket, store } = open();
 
     await assert.rejects(
       store.put({
         rel: REL,
         from: await staged(),
-        record: { ...record(), sha256: "b".repeat(64) },
+        record: { ...record(), lastmodified: "2024-01-02 00:15:04 " },
       }),
-      {
-        name: "StopError",
-        message: `s3://${bucket}/${REL}: PUT failed with HTTP 400; stopped the run`,
-      },
+      { message: "invalid file record: lastmodified can't be stored as S3 metadata" },
     );
-    assert.equal(s3.objects.has(`${bucket}/${REL}`), false);
+    assert.equal(
+      s3.requests.some((r) => r.key.startsWith(bucket)),
+      false,
+    );
   });
 
   test("a missing bucket stops the first probe, before it reads as a missing file", async () => {
@@ -335,6 +356,26 @@ describe("s3 store put and probe", () => {
       name: "StopError",
       message: `s3://${bucket}: no such bucket (HTTP 404); stopped the run`,
     });
+  });
+
+  test("a bucket the credentials can't list stops the first probe", async () => {
+    const { bucket, store } = open();
+    s3.fail("GET", bucket, 403);
+
+    await assert.rejects(store.probe({ source: "uspto", path: PATH }), {
+      name: "StopError",
+      message: `s3://${bucket}: listing the bucket was refused (HTTP 403); check the credentials, and that they may list the bucket; stopped the run`,
+    });
+  });
+
+  test("a failed bucket check is tried again by the next probe", async () => {
+    const { bucket, store } = open();
+    s3.fail("GET", bucket, 500);
+
+    await assert.rejects(store.probe({ source: "uspto", path: PATH }), { name: "StopError" });
+    s3.heal("GET", bucket);
+
+    assert.equal((await store.probe({ source: "uspto", path: PATH })).present, false);
   });
 
   test("the bucket is checked once per store", async () => {

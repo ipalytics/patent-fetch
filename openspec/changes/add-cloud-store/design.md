@@ -133,12 +133,21 @@ Re-hashing an object costs a full read, so `head` is the only routine check. A p
 already a full read, so it gets the full checks (size, sha256 against the record, zip test) in
 staging before the disk store's `put`.
 
+A pull that fails its checks would otherwise repeat every run, paying for the read each time. With
+the ledger on, the run appends a `bad` record with the store's location, the path, and the object's
+ETag, and later runs on any host flag that object without a `get` while its ETag is unchanged.
+Replacing the object changes its ETag, which clears the flag with no command. The ledger is the only
+state shared across hosts today, so it holds this too. With the ledger off, the pull repeats, and
+the warning says so.
+
 ### A missing bucket stops the run
 
 A `head` answers 404 for a missing key and a missing bucket alike, so a mistyped bucket would make
 every file look missing and spend an ODP download before the upload failed. The first probe of a run
 lists at most one key in the bucket (`GET /<bucket>?list-type=2&max-keys=1`), and a 404 stops the
-run. A wrong prefix in a real bucket can't be told apart this way.
+run. A wrong prefix in a real bucket can't be told apart this way. The credentials therefore need
+permission to list the bucket, and a 403 there says so. On AWS they'd need it anyway, since a `head`
+for a missing key without it gets a 403, not a 404.
 
 ### No overwrite: `If-None-Match: *`
 
@@ -157,7 +166,9 @@ lines in `lib/store/sigv4.mjs`, tested against AWS's published SigV4 test vector
 signer is a stable spec. The full AWS SDK is too heavy.
 
 The body is streamed from the file with a `Content-Length` and `x-amz-checksum-sha256` set to the
-record's hash, so the server refuses bytes that don't match the record, at no extra cost to us. With an unsigned payload, integrity
+record's hash, so the server refuses bytes that don't match the record. `put` also hashes what it
+sends and, on a mismatch, ends the request and throws `SourceMismatchError`, so the core flags the
+source copy `bad` rather than reading the server's refusal as a failed upload. With an unsigned payload, integrity
 comes from the `head` after the upload: its size and metadata must match before the file counts as
 held. Uploads and pulls are watched for stalls with `--stall-timeout`, as downloads are, and report
 bytes through the same progress events.

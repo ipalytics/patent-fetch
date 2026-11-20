@@ -52,6 +52,8 @@ None.
   no disk store.
 - `file-download`: the `copied` state, `--check` across stores, and progress and stall handling for
   copies between stores.
+- `download-ledger`: a `bad` record for a remote copy that failed its checks, so later runs flag it
+  without pulling it again.
 
 ## Impact
 

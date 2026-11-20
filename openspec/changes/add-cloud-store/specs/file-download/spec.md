@@ -39,7 +39,8 @@ A run SHALL exit 0 only when every file in range is `held`, `adopted`, `download
 A file that is `bad`, `refused`, or `skipped` SHALL let the run continue and make it exit 2 at the
 end. A stop SHALL exit 2 at once, leaving later files without a line. A ledger refusal that stops
 the run still gets its `refused` line; a failed download gets none, and its stop message names the
-file.
+file. A downloaded file whose copy to a store fails still gets its `downloaded` line before the
+stop.
 
 #### Scenario: All done
 
@@ -50,6 +51,12 @@ file.
 
 - **WHEN** one file is `bad` and the rest are `held`
 - **THEN** every file gets a line and the exit code is 2
+
+#### Scenario: Upload fails after a download
+
+- **WHEN** `ipg240102.zip` is downloaded and stored on disk, and its upload to the S3 store fails
+- **THEN** stdout has its `downloaded` line, stderr names the file and the S3 store, and the exit
+  code is 2
 
 ### Requirement: Check mode
 
@@ -94,7 +101,8 @@ the check of a saved file before it's adopted. Stdout SHALL be unchanged.
 
 - **WHEN** a run downloads `ipg240102.zip` with a listed size of 1,210,000,000 bytes
 - **THEN** stderr has `patent-fetch: ipg240102.zip: downloading 1.21 GB` before the request, and a
-  line starting `patent-fetch: ipg240102.zip: downloaded 1.21 GB in ` after the file is stored
+  line starting `patent-fetch: ipg240102.zip: downloaded 1.21 GB in ` once the download passes its
+  checks, before it's copied to any store
 
 #### Scenario: One upload
 

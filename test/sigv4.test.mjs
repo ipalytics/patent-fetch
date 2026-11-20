@@ -181,6 +181,23 @@ describe("signRequest: unsigned payload", () => {
   });
 });
 
+describe("signRequest: header values", () => {
+  test("are sent as given, and trimmed with spaces collapsed only when signed", () => {
+    const { headers, canonicalRequest } = signRequest({
+      method: "PUT",
+      url: "https://x.example/bucket/key",
+      headers: { "X-Amz-Meta-Note": " a  b " },
+      region: "auto",
+      accessKeyId: "AKID",
+      secretAccessKey: "SECRET",
+      now: () => "2024-01-02T03:04:05.678Z",
+    });
+
+    assert.equal(headers["x-amz-meta-note"], " a  b ");
+    assert.match(canonicalRequest, /\nx-amz-meta-note:a b\n/);
+  });
+});
+
 describe("encodeRfc3986", () => {
   test("encodes everything but unreserved characters", () => {
     assert.equal(encodeRfc3986("a b/c$d!'()*~-_."), "a%20b%2Fc%24d%21%27%28%29%2A~-_.");

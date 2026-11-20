@@ -46,7 +46,9 @@ const contract = ({ name, open, structure }) => {
 
       await store.put({ rel: REL, from: await staged(), record: record() });
 
-      assert.deepEqual(await store.probe({ source: "uspto", path: PATH }), {
+      // An ETag is optional, and the S3 store's own tests check it.
+      const { etag: _etag, ...probe } = await store.probe({ source: "uspto", path: PATH });
+      assert.deepEqual(probe, {
         present: true,
         size: ZIP.length,
         record: record(),
@@ -70,10 +72,11 @@ const contract = ({ name, open, structure }) => {
       const other = join(await tempDir(), "other.part");
       await writeFile(other, "other bytes");
 
-      await assert.rejects(
-        store.put({ rel: REL, from: other, record: { ...record(), sha256: "b".repeat(64) } }),
-        { code: "EEXIST" },
-      );
+      const sha256 = createHash("sha256").update("other bytes").digest("hex");
+
+      await assert.rejects(store.put({ rel: REL, from: other, record: { ...record(), sha256 } }), {
+        code: "EEXIST",
+      });
 
       const to = join(await tempDir(), "got.zip");
       await store.get({ rel: REL, to });
