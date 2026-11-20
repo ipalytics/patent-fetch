@@ -284,15 +284,15 @@ Options:
     },
     help: `Usage: patent-fetch download [options]
 
-Download the files "patent-fetch list" prints for the same range into a store, one at a time.
+Download the files "patent-fetch list" prints for the same range into each store, one at a time.
 Files already held are checked, not fetched. A held file with no record (such as one saved from
 the ODP website) is checked against ODP's listing and adopted. A bad or changed file is flagged and
 left alone, never downloaded again.
 
 Prints one JSON line per file on stdout, ending with "at", the UTC time it resolved. Progress goes
 to stderr, ending with a summary and the run time: on a terminal, one live line for the download in
-flight; otherwise a line every 30 s. Exits 0 when every file is held, adopted, or downloaded, and 2
-otherwise. Needs USPTO_API_KEY, except with --check when every file in range has a record.
+flight; otherwise a line every 30 s. Exits 0 when every file is held, adopted, downloaded, or
+copied, and 2 otherwise. Needs USPTO_API_KEY, except with --check when every file in range has a record.
 
 Range:
   --type <grant|application>  File type (default: grant)
@@ -303,12 +303,16 @@ Range:
   --to <date>                 Range end, same formats (default: today, UTC)
 
 Store:
-  --store <location>          Where files are kept: a directory path or a file: URL
-                              (default: $PATENT_FETCH_STORE_DIR); files go to
+  --store <location>          Where files are kept: a directory path, a file: URL, or
+                              s3://<bucket>[/<prefix>]. Repeat it for more stores, at most one
+                              of each kind, in the order they're read; put disk first
+                              (default: $PATENT_FETCH_STORES, comma-separated, else
+                              $PATENT_FETCH_STORE_DIR). Files go to
                               <store>/<source>/<product>/<year>/<file>, lowercased
-  --store-dir <path>          Shorthand for --store <path>
-  --staging-dir <path>        Where downloads land until checked
-                              (default: <store>/.staging)
+  --store-dir <path>          Shorthand for one --store <path>
+  --staging-dir <path>        Where downloads land until checked (default:
+                              $PATENT_FETCH_STAGING_DIR, else <disk store>/.staging); needed
+                              when no store is on disk
   --check                     Report each file as held, adoptable, missing, bad, or skipped,
                               with no downloads and no writes; exits 0 only when all are held
   --stall-timeout <time>      Give up on a download that gets no data for this long, such as

@@ -16,6 +16,17 @@ describe("ledger records: validation", () => {
       outcomeRec({ id: "r.1", at: AT, sent: false, result: "quota-cap" }),
       { v: 1, type: "block", id: "r.b1", at: AT, call: "listing", detail: { status: 429 } },
       { v: 1, type: "unblock", id: "r.u1", at: AT },
+      {
+        v: 1,
+        type: "bad",
+        id: "r.x1",
+        at: AT,
+        location: "s3://patents/raw",
+        path: "uspto/ptgrxml/2024/ipg240102.zip",
+        etag: '"e1"',
+        reason: "sha256",
+        detail: "copied sha256 a, record says b",
+      },
     ]) {
       assert.equal(recordProblem(record), null, JSON.stringify(record));
     }
@@ -48,6 +59,10 @@ describe("ledger records: validation", () => {
         '"result" "ok" isn\'t valid for sent: false',
       ],
       [{ v: 1, type: "block", id: "r.b1", at: AT }, '"call" is required'],
+      [
+        { v: 1, type: "bad", id: "r.x1", at: AT, location: "s3://patents/raw", reason: "size" },
+        '"location", "path", "etag", "reason", and "detail" are required',
+      ],
     ])) {
       assert.equal(recordProblem(record), problem);
     }

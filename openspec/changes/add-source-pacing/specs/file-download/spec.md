@@ -65,7 +65,7 @@ listed sizes of downloads still in flight. If not, the file SHALL be reported `s
 
 Each file SHALL produce one JSON line on stdout when it's resolved, with `date`, `product`, `file`,
 `path` (relative to the store directory), `state`, and `reason` when there is one. `state` is one of
-`held`, `adopted`, `downloaded`, `missing`, `adoptable`, `bad`, `refused`, or `skipped`. Lines come
+`held`, `adopted`, `downloaded`, `copied`, `missing`, `adoptable`, `bad`, `refused`, or `skipped`. Lines come
 in the order files resolve, which can differ from `list` order when downloads overlap. A one-line
 summary of counts by state, ending with the run's total time, SHALL go to stderr, including when
 the run stops.
@@ -75,6 +75,11 @@ the run stops.
 - **WHEN** `ipg240102.zip` is downloaded
 - **THEN** stdout gains
   `{"date":"2024-01-02","product":"PTGRXML","file":"ipg240102.zip","path":"uspto/ptgrxml/2024/ipg240102.zip","state":"downloaded"}`
+
+#### Scenario: A copied file
+
+- **WHEN** `ipg240102.zip` is held on disk and uploaded to the run's S3 store
+- **THEN** its line has `state` `copied`
 
 #### Scenario: A refused file
 
@@ -93,21 +98,28 @@ the run stops.
 
 ### Requirement: Run exit code
 
-A run SHALL exit 0 only when every file in range is `held`, `adopted`, or `downloaded`. A file that
+A run SHALL exit 0 only when every file in range is `held`, `adopted`, `downloaded`, or `copied`. A file that
 is `bad`, `refused`, or `skipped` SHALL let the run continue and make it exit 2 at the end. A stop
 SHALL start no new file, let downloads in flight finish, and then exit 2, leaving files not started
 without a line. A ledger refusal that stops the run still gets its `refused` line; a failed download
-gets none, and its stop message names the file.
+gets none, and its stop message names the file. A downloaded file whose copy to a store fails still
+gets its `downloaded` line before the stop.
 
 #### Scenario: All done
 
-- **WHEN** every file in range ends `held`, `adopted`, or `downloaded`
+- **WHEN** every file in range ends `held`, `adopted`, `downloaded`, or `copied`
 - **THEN** the exit code is 0
 
 #### Scenario: One bad file
 
 - **WHEN** one file is `bad` and the rest are `held`
 - **THEN** every file gets a line and the exit code is 2
+
+#### Scenario: Upload fails after a download
+
+- **WHEN** `ipg240102.zip` is downloaded and stored on disk, and its upload to the S3 store fails
+- **THEN** stdout has its `downloaded` line, stderr names the file and the S3 store, and the exit
+  code is 2
 
 #### Scenario: Stop with another download in flight
 

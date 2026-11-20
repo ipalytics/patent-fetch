@@ -1,6 +1,7 @@
 // Shared test helpers. Not a test file, so `node --test` doesn't run it on its own.
 
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,6 +9,7 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
 
+import { signRequest } from "../lib/store/sigv4.mjs";
 import { checkFull } from "../lib/zip.mjs";
 
 const run = promisify(execFile);
@@ -318,3 +320,184 @@ export const failingStream = () =>
 
 /** @type {typeof checkFull} A full zip test whose reads never produce data. */
 export const stuckCheck = (opts) => checkFull({ ...opts, openStream: stuckStream });
+
+/**
+ * One object in the fake S3.
+ *
+ * @typedef {object} FakeObject
+ * @property {Buffer} body
+ * @property {Record<string, string>} meta user metadata, names without `x-amz-meta-`
+ */
+
+/** @typedef {{ method: string, key: string, headers: import("node:http").IncomingHttpHeaders }} FakeS3Request */
+
+/**
+ * A fake S3 on node:http with path-style URLs: `HEAD`, `GET`, and `PUT` with `If-None-Match: *`
+ * (412 when the key exists) and user metadata. It checks every request's SigV4 signature against
+ * the given keys by signing the same request again, and answers 403 when they differ. Objects are
+ * keyed `<bucket>/<key>`. `fail` scripts a status for a method and key, and `stall` makes one
+ * never finish: a `HEAD` or `PUT` never answers, and a `GET` sends half the body, then stops.
+ *
+ * @param {{ accessKeyId?: string, secretAccessKey?: string, region?: string }} [opts]
+ */
+export const fakeS3 = async ({
+  accessKeyId = "AKIDTEST",
+  secretAccessKey = "test-secret-key",
+  region = "auto",
+} = {}) => {
+  /** @type {Map<string, FakeObject>} */
+  const objects = new Map();
+  /** @type {FakeS3Request[]} */
+  const requests = [];
+  /** @type {Map<string, number>} */
+  const failures = new Map();
+  /** @type {Set<string>} */
+  const stalls = new Set();
+
+  /** @param {import("node:http").IncomingMessage} req */
+  const signatureOk = (req) => {
+    const auth = req.headers.authorization ?? "";
+    const names = /SignedHeaders=([^,]+),/.exec(auth)?.[1]?.split(";") ?? [];
+    const stamp = String(req.headers["x-amz-date"] ?? "");
+    const time = stamp.replace(
+      /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/,
+      "$1-$2-$3T$4:$5:$6.000Z",
+    );
+    /** @type {Record<string, string>} */
+    const headers = {};
+    for (const name of names) {
+      if (name !== "host" && name !== "x-amz-date" && name !== "x-amz-content-sha256") {
+        headers[name] = String(req.headers[name]);
+      }
+    }
+
+    try {
+      const { headers: expected } = signRequest({
+        method: /** @type {"GET"} */ (req.method),
+        url: `http://${req.headers.host}${req.url}`,
+        headers,
+        region,
+        accessKeyId,
+        secretAccessKey,
+        payloadHash: String(req.headers["x-amz-content-sha256"]),
+        now: () => time,
+      });
+
+      return expected.authorization === auth;
+    } catch {
+      return false;
+    }
+  };
+
+  const server = createServer(async (req, res) => {
+    const method = req.method ?? "GET";
+    const path = decodeURIComponent((req.url ?? "/").split("?")[0] ?? "/").slice(1);
+    const key = path;
+    requests.push({ method, key, headers: req.headers });
+
+    const chunks = [];
+    for await (const chunk of req) {
+      chunks.push(chunk);
+    }
+    const body = Buffer.concat(chunks);
+    const scripted = `${method} ${key}`;
+
+    if (!signatureOk(req)) {
+      res.writeHead(403).end("SignatureDoesNotMatch");
+      return;
+    }
+    if (stalls.has(scripted)) {
+      if (method === "GET") {
+        const found = objects.get(key);
+        res.writeHead(200, { "content-length": String(found?.body.length ?? 0) });
+        res.write(found?.body.subarray(0, Math.floor((found?.body.length ?? 0) / 2)));
+      }
+      return;
+    }
+
+    const status = failures.get(scripted);
+    if (status !== undefined) {
+      res.writeHead(status).end(method === "HEAD" ? undefined : "scripted failure");
+      return;
+    }
+
+    // A bucket listing, as the store's bucket check sends it. A bucket exists unless scripted.
+    if (method === "GET" && !key.includes("/")) {
+      res.writeHead(200, { "content-type": "application/xml" }).end("<ListBucketResult/>");
+      return;
+    }
+
+    const found = objects.get(key);
+    if (method === "PUT") {
+      if (req.headers["if-none-match"] === "*" && found) {
+        res.writeHead(412).end("PreconditionFailed");
+        return;
+      }
+      if (Number(req.headers["content-length"]) !== body.length) {
+        res.writeHead(400).end("IncompleteBody");
+        return;
+      }
+      const checksum = req.headers["x-amz-checksum-sha256"];
+      if (checksum && checksum !== createHash("sha256").update(body).digest("base64")) {
+        res.writeHead(400).end("BadDigest");
+        return;
+      }
+
+      /** @type {Record<string, string>} */
+      const meta = {};
+      for (const [name, value] of Object.entries(req.headers)) {
+        if (name.startsWith("x-amz-meta-")) {
+          meta[name.slice("x-amz-meta-".length)] = String(value);
+        }
+      }
+      objects.set(key, { body, meta });
+      res.writeHead(200).end();
+      return;
+    }
+    if (!found) {
+      res.writeHead(404).end(method === "HEAD" ? undefined : "NoSuchKey");
+      return;
+    }
+
+    /** @type {Record<string, string>} */
+    const headers = {
+      "content-length": String(found.body.length),
+      etag: `"${createHash("md5").update(found.body).digest("hex")}"`,
+    };
+    for (const [name, value] of Object.entries(found.meta)) {
+      headers[`x-amz-meta-${name}`] = value;
+    }
+    res.writeHead(200, headers).end(method === "HEAD" ? undefined : found.body);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
+
+  return {
+    endpoint: `http://127.0.0.1:${/** @type {import("node:net").AddressInfo} */ (server.address()).port}`,
+    accessKeyId,
+    secretAccessKey,
+    objects,
+    requests,
+    /**
+     * @param {string} method
+     * @param {string} key `<bucket>/<key>`
+     * @param {number} status
+     */
+    fail: (method, key, status) => failures.set(`${method} ${key}`, status),
+    /**
+     * Stop failing what `fail` scripted.
+     *
+     * @param {string} method
+     * @param {string} key `<bucket>/<key>`
+     */
+    heal: (method, key) => failures.delete(`${method} ${key}`),
+    /**
+     * @param {string} method
+     * @param {string} key `<bucket>/<key>`
+     */
+    stall: (method, key) => stalls.add(`${method} ${key}`),
+    close: async () => {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(() => resolve(undefined)));
+    },
+  };
+};

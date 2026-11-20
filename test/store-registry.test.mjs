@@ -42,7 +42,7 @@ describe("openStore", () => {
   test("an unknown scheme is a usage error naming it", async () => {
     await assert.rejects(openStore({ location: "ftp://x", env: {} }), {
       name: "UsageError",
-      message: "--store: unknown store scheme ftp (known: file)",
+      message: "--store: unknown store scheme ftp (known: file, s3)",
     });
   });
 });

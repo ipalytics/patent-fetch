@@ -689,3 +689,59 @@ describe("createReporter: timestamps", () => {
     assert.equal(err(), "patent-fetch: careful\npatent-fetch: 1 held in 0.0s\n");
   });
 });
+
+describe("createReporter: copies between stores", () => {
+  test("an upload names the file, the stores, and the size, then its time and speed", () => {
+    const h = harness();
+    h.reporter.progress({
+      type: "copy-start",
+      file: "ipg240102.zip",
+      size: 1_210_000_000,
+      from: "/s",
+      to: "s3://patents/raw",
+    });
+    for (let t = 10; t <= 40; t += 10) {
+      h.time.ms = t * 1000;
+      h.reporter.progress({
+        type: "copy-bytes",
+        file: "ipg240102.zip",
+        bytes: 30_250_000 * t,
+        size: 1_210_000_000,
+      });
+    }
+    h.reporter.progress({
+      type: "copy-done",
+      file: "ipg240102.zip",
+      bytes: 1_210_000_000,
+      to: "s3://patents/raw",
+    });
+
+    assert.equal(
+      h.err(),
+      [
+        "patent-fetch: ipg240102.zip: copying 1.21 GB from /s to s3://patents/raw",
+        "patent-fetch: ipg240102.zip: 908 MB of 1.21 GB (75%), 30.3 MB/s",
+        "patent-fetch: ipg240102.zip: copied 1.21 GB to s3://patents/raw in 40s, 30.3 MB/s",
+        "",
+      ].join("\n"),
+    );
+    assert.equal(h.ticker.fn, null);
+  });
+
+  test("a copy that ends early leaves no flight, and a pulled copy's check is named", () => {
+    const h = harness();
+    h.reporter.progress({ type: "copy-start", file: "a.zip", size: 10, from: "s3://b", to: "/t" });
+    h.reporter.progress({ type: "copy-end", file: "a.zip" });
+    h.reporter.progress({ type: "copy-check", file: "a.zip" });
+
+    assert.equal(
+      h.err(),
+      [
+        "patent-fetch: a.zip: copying 10 B from s3://b to /t",
+        "patent-fetch: a.zip: checking the copy",
+        "",
+      ].join("\n"),
+    );
+    assert.equal(h.ticker.fn, null);
+  });
+});
