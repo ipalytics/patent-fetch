@@ -13,6 +13,7 @@ import { checkFull } from "../lib/zip.mjs";
 import {
   failingStream,
   fakeOdp,
+  fakeS3,
   fakeSignals,
   fakeTime,
   jsonl,
@@ -1917,6 +1918,46 @@ describe("download across stores", () => {
     assert.deepEqual(r.states, ["ipg240102.zip missing"]);
     assert.deepEqual(r.requests, []);
     assert.deepEqual(mem.log, []);
+  });
+});
+
+describe("download with an S3 store that fails once", () => {
+  test("an upload refused once with HTTP 500 is retried and the file ends copied", async (t) => {
+    const s3 = await fakeS3();
+    t.after(s3.close);
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102 });
+    s3.fail("PUT", `raw/${storeFile(G0102)}`, 500, 1);
+
+    const r = await run({
+      t,
+      odp: await odpFor({}),
+      stores: [storeDir, "s3://raw"],
+      env: {
+        USPTO_API_KEY: KEY,
+        PATENT_FETCH_S3_ENDPOINT: s3.endpoint,
+        PATENT_FETCH_S3_ACCESS_KEY_ID: s3.accessKeyId,
+        PATENT_FETCH_S3_SECRET_ACCESS_KEY: s3.secretAccessKey,
+      },
+    });
+
+    assert.deepEqual(r.outcome, { complete: true });
+    assert.deepEqual(r.states, ["ipg240102.zip copied"]);
+    assert.deepEqual(r.requests, []);
+    assert.deepEqual(r.sleeps, [5000]);
+    assert.deepEqual(
+      r.events.filter((e) => e.type === "store-retry"),
+      [
+        {
+          type: "store-retry",
+          location: "s3://raw",
+          file: "ipg240102.zip",
+          failure: "HTTP 500",
+          waitMs: 5000,
+        },
+      ],
+    );
+    assert.deepEqual(s3.objects.get(`raw/${storeFile(G0102)}`)?.body, ZIP);
   });
 });
 

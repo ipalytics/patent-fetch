@@ -107,6 +107,30 @@ describe("openStores", () => {
   });
 });
 
+describe("openStores: progress and sleep", () => {
+  test("each store's create receives them", async () => {
+    /** @type {Array<Pick<import("../lib/store/store.mjs").StoreOptions, "progress" | "sleep">>} */
+    const seen = [];
+    /** @type {typeof import("../lib/store/registry.mjs").openStore} */
+    const spy = async (opts) => {
+      seen.push({ progress: opts.progress, sleep: opts.sleep });
+
+      return open(opts);
+    };
+    const progress = () => {};
+    const sleep = async () => {};
+
+    await openStores({ locations: ["./a", "s3://b/raw"], env: {}, open: spy, progress, sleep });
+
+    assert.deepEqual(seen, [
+      { progress, sleep },
+      { progress, sleep },
+    ]);
+    assert.equal(seen[0]?.progress, progress);
+    assert.equal(seen[1]?.sleep, sleep);
+  });
+});
+
 describe("stagingDirFor", () => {
   const disk = fakeStore({ kind: "disk", location: "/s", local: true });
   const s3 = fakeStore({ kind: "s3", location: "s3://b/raw" });

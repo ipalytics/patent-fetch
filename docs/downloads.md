@@ -119,7 +119,7 @@ times a file is fetched. See [ledger.md](ledger.md).
 | `skipped`, `unlisted`                                                         | The catalog knows the file but ODP's listing doesn't. Nothing to do in the tool.                                                                                                                                                                                                                                                                                        |
 | `a file appeared at <path> during the download` (stops the run)               | Someone saved the file mid-run. It's kept and the download deleted. Rerun: it's adopted or flagged `bad` like any held file.                                                                                                                                                                                                                                            |
 | `a copy appeared at <store> <path> during the run` (stops the run)            | Another machine uploaded the file first. Your copy is kept where the message says. Rerun: the next run checks the other copy.                                                                                                                                                                                                                                           |
-| `copy to <store> failed` or `copy from <store> failed` (stops the run)        | A network error, HTTP error, or stall. Your copy is kept where the message says, and no quota was spent. Rerun once the store is reachable.                                                                                                                                                                                                                             |
+| `copy to <store> failed` or `copy from <store> failed` (stops the run)        | A network error, HTTP error, or stall, after three tries. Your copy is kept where the message says, and no quota was spent. Rerun once the store is reachable.                                                                                                                                                                                                          |
 | `not a regular file` or `can't read it` (stops the run)                       | Something other than a readable file sits at the store path. Fix it or move it aside, then rerun.                                                                                                                                                                                                                                                                       |
 
 [Downloading a capped file by hand]: #downloading-a-capped-file-by-hand
@@ -180,6 +180,13 @@ op run --env-file .env.op -- patent-fetch download --year 2024 --store s3://pate
 - A run with no disk store needs `--staging-dir` or `PATENT_FETCH_STAGING_DIR`. A file that passed
   its checks is kept there as `<file>` and `<file>.json` until a store holds it, so a failed upload
   costs no second download. Keep the same staging directory across runs; the next run uploads it.
+
+Every S3 request gets up to three tries, waiting 5s, then 30s (at most 35s added). It retries HTTP
+5xx and 429, a dropped connection, and a stall (`--stall-timeout`), and prints a yellow line such as
+`ipg240102.zip: s3://ipa-patents-bulk/raw: HTTP 500; retrying in 5s`. Any other status (403, 404, a
+missing bucket), an existing object (412), a disk copy that doesn't match its record, and an abort
+are never retried; a second Ctrl-C ends a wait at once. A retried upload that finds the object it
+already stored (its response was lost) counts as uploaded. No ODP request or quota is involved.
 
 ## Progress
 

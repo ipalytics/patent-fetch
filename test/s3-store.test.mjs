@@ -28,13 +28,26 @@ let n = 0;
 const bucketName = () => `store-bucket-${(n += 1)}`;
 
 /**
+ * A store whose `sleep` records its waits and returns at once, and whose `progress` records events.
+ *
  * @param {{ prefix?: string, env?: Record<string, string | undefined> }} [opts]
- * @returns {{ bucket: string, store: import("../lib/store/store.mjs").Store }}
  */
 const open = ({ prefix = "", env = ENV } = {}) => {
   const bucket = bucketName();
+  /** @type {number[]} */
+  const sleeps = [];
+  /** @type {import("../lib/progress.mjs").ProgressEvent[]} */
+  const events = [];
+  const store = create({
+    location: `s3://${bucket}${prefix}`,
+    env,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+    progress: (event) => events.push(event),
+  });
 
-  return { bucket, store: create({ location: `s3://${bucket}${prefix}`, env }) };
+  return { bucket, store, sleeps, events };
 };
 
 /** @returns {import("../lib/store/record.mjs").FileRecord} */
@@ -441,6 +454,275 @@ describe("s3 store get", () => {
     });
 
     assert.equal(seen.at(-1), 19000);
+  });
+});
+
+describe("s3 store retries", () => {
+  /**
+   * @param {string} bucket
+   * @param {string} method
+   * @returns {number} how many requests of `method` the bucket got
+   */
+  const count = (bucket, method) =>
+    s3.requests.filter((r) => r.method === method && r.key.startsWith(bucket)).length;
+
+  test("one HTTP 500 on a probe is retried after 5s", async () => {
+    const { bucket, store, sleeps, events } = open();
+    s3.fail("HEAD", `${bucket}/${REL}`, 500, 1);
+
+    const probe = await store.probe({ source: "uspto", path: PATH });
+
+    assert.equal(probe.present, false);
+    assert.equal(count(bucket, "HEAD"), 2);
+    assert.deepEqual(sleeps, [5000]);
+    assert.deepEqual(events, [
+      {
+        type: "store-retry",
+        location: `s3://${bucket}`,
+        file: "ipg240102.zip",
+        failure: "HTTP 500",
+        waitMs: 5000,
+      },
+    ]);
+  });
+
+  test("HTTP 429 on the bucket check is retried", async () => {
+    const { bucket, store, sleeps, events } = open({ prefix: "/raw" });
+    s3.fail("GET", bucket, 429, 1);
+
+    await store.probe({ source: "uspto", path: PATH });
+
+    assert.equal(count(bucket, "GET"), 2);
+    assert.deepEqual(sleeps, [5000]);
+    assert.deepEqual(events, [
+      {
+        type: "store-retry",
+        location: `s3://${bucket}/raw`,
+        file: "ipg240102.zip",
+        failure: "HTTP 429",
+        waitMs: 5000,
+      },
+    ]);
+  });
+
+  test("an upload whose connection drops is sent again in full", async () => {
+    const { bucket, store, sleeps, events } = open();
+    s3.drop("PUT", `${bucket}/${REL}`);
+
+    await store.put({ rel: REL, from: await staged(), record: record() });
+
+    assert.equal(count(bucket, "PUT"), 2);
+    assert.deepEqual(s3.objects.get(`${bucket}/${REL}`)?.body, BODY);
+    assert.deepEqual(sleeps, [5000]);
+    assert.deepEqual(events, [
+      {
+        type: "store-retry",
+        location: `s3://${bucket}`,
+        file: "ipg240102.zip",
+        failure: "UND_ERR_SOCKET",
+        waitMs: 5000,
+      },
+    ]);
+  });
+
+  test("a get cut off partway deletes the partial file and succeeds on the retry", async () => {
+    const { bucket, store, sleeps, events } = open();
+    s3.objects.set(`${bucket}/${REL}`, { body: BODY, meta: {} });
+    s3.drop("GET", `${bucket}/${REL}`);
+    const dir = await tempDir();
+
+    await store.get({ rel: REL, to: join(dir, "got.zip") });
+
+    assert.equal(count(bucket, "GET"), 2);
+    assert.deepEqual(await readdir(dir), ["got.zip"]);
+    assert.deepEqual(await readFile(join(dir, "got.zip")), BODY);
+    assert.deepEqual(sleeps, [5000]);
+    assert.equal(events.length, 1);
+    assert.equal(events[0]?.type, "store-retry");
+  });
+
+  test("three HTTP 503s stop the run with the last error", async () => {
+    const { bucket, store, sleeps, events } = open();
+    s3.fail("HEAD", `${bucket}/${REL}`, 503);
+
+    await assert.rejects(store.probe({ source: "uspto", path: PATH }), {
+      name: "StopError",
+      message: `s3://${bucket}/${REL}: HEAD failed with HTTP 503; stopped the run`,
+    });
+
+    assert.equal(count(bucket, "HEAD"), 3);
+    assert.deepEqual(sleeps, [5000, 30000]);
+    assert.deepEqual(
+      events.map((e) => (e.type === "store-retry" ? [e.failure, e.waitMs] : null)),
+      [
+        ["HTTP 503", 5000],
+        ["HTTP 503", 30000],
+      ],
+    );
+  });
+
+  test("a stall is retried", async () => {
+    const { bucket, store, sleeps, events } = open();
+    s3.stall("HEAD", `${bucket}/${REL}`);
+
+    await assert.rejects(store.probe({ source: "uspto", path: PATH, stallMs: 100 }), {
+      name: "StallError",
+    });
+
+    assert.equal(count(bucket, "HEAD"), 3);
+    assert.deepEqual(sleeps, [5000, 30000]);
+    assert.equal(
+      events[0]?.type === "store-retry" && events[0].failure,
+      "s3 head stalled, with no data read for 0.1s",
+    );
+  });
+
+  test("a 403 on HEAD is not retried", async () => {
+    const { bucket, store, sleeps, events } = open();
+    s3.fail("HEAD", `${bucket}/${REL}`, 403);
+
+    await assert.rejects(store.probe({ source: "uspto", path: PATH }), { name: "StopError" });
+
+    assert.equal(count(bucket, "HEAD"), 1);
+    assert.deepEqual(sleeps, []);
+    assert.deepEqual(events, []);
+  });
+
+  test("a missing bucket is not retried", async () => {
+    const { bucket, store, sleeps } = open();
+    s3.fail("GET", bucket, 404);
+
+    await assert.rejects(store.probe({ source: "uspto", path: PATH }), { name: "StopError" });
+
+    assert.equal(count(bucket, "GET"), 1);
+    assert.deepEqual(sleeps, []);
+  });
+
+  test("a 412 on upload is not retried", async () => {
+    const { bucket, store, sleeps } = open();
+    s3.objects.set(`${bucket}/${REL}`, { body: Buffer.from("first"), meta: {} });
+
+    await assert.rejects(store.put({ rel: REL, from: await staged(), record: record() }), {
+      code: "EEXIST",
+    });
+
+    assert.equal(count(bucket, "PUT"), 1);
+    assert.deepEqual(sleeps, []);
+  });
+
+  test("a source that doesn't match its record is not retried", async () => {
+    const bucket = bucketName();
+    /** @type {number[]} */
+    const sleeps = [];
+    let fetches = 0;
+    // The body ends short, so the server may never see the request; count what the client sent.
+    const store = create({
+      location: `s3://${bucket}`,
+      env: ENV,
+      fetch: (url, init) => {
+        fetches += 1;
+
+        return fetch(url, init);
+      },
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+
+    await assert.rejects(
+      store.put({
+        rel: REL,
+        from: await staged(),
+        record: { ...record(), sha256: "b".repeat(64) },
+      }),
+      { name: "SourceMismatchError" },
+    );
+
+    assert.equal(fetches, 1);
+    assert.deepEqual(sleeps, []);
+    assert.equal(s3.objects.has(`${bucket}/${REL}`), false);
+  });
+
+  test("a source that fails to read is not retried, and keeps its own error", async () => {
+    const { store, sleeps, events } = open();
+
+    // A directory stats fine, then fails the read.
+    await assert.rejects(store.put({ rel: REL, from: await tempDir(), record: record() }), {
+      code: "EISDIR",
+    });
+
+    assert.deepEqual(sleeps, []);
+    assert.deepEqual(events, []);
+  });
+
+  test("an abort during the wait ends the request without another attempt", async () => {
+    const bucket = bucketName();
+    const controller = new AbortController();
+    /** @type {number[]} */
+    const sleeps = [];
+    const store = create({
+      location: `s3://${bucket}`,
+      env: ENV,
+      sleep: async (ms, signal) => {
+        sleeps.push(ms);
+        controller.abort();
+        signal?.throwIfAborted();
+      },
+    });
+    s3.fail("HEAD", `${bucket}/${REL}`, 500);
+
+    await assert.rejects(store.probe({ source: "uspto", path: PATH, signal: controller.signal }), {
+      name: "AbortError",
+    });
+
+    assert.equal(count(bucket, "HEAD"), 1);
+    assert.deepEqual(sleeps, [5000]);
+  });
+});
+
+describe("s3 store retried upload", () => {
+  test("a stored upload whose response was lost counts as uploaded", async () => {
+    const { bucket, store, sleeps, events } = open();
+    s3.lose(`${bucket}/${REL}`);
+
+    await store.put({ rel: REL, from: await staged(), record: record() });
+
+    assert.equal(
+      s3.requests.filter((r) => r.method === "PUT" && r.key.startsWith(bucket)).length,
+      2,
+    );
+    assert.deepEqual(s3.objects.get(`${bucket}/${REL}`)?.body, BODY);
+    assert.deepEqual(sleeps, [5000]);
+    assert.deepEqual(events, [
+      {
+        type: "store-retry",
+        location: `s3://${bucket}`,
+        file: "ipg240102.zip",
+        failure: "UND_ERR_SOCKET",
+        waitMs: 5000,
+      },
+    ]);
+  });
+
+  test("a different object found by a retry is EEXIST and left alone", async () => {
+    const bucket = bucketName();
+    const theirs = { body: Buffer.from("another runner's bytes"), meta: {} };
+    const store = create({
+      location: `s3://${bucket}`,
+      env: ENV,
+      // Another runner's upload lands while this one waits.
+      sleep: async () => {
+        s3.objects.set(`${bucket}/${REL}`, theirs);
+      },
+    });
+    s3.drop("PUT", `${bucket}/${REL}`);
+
+    await assert.rejects(store.put({ rel: REL, from: await staged(), record: record() }), {
+      code: "EEXIST",
+      message: `s3://${bucket}/${REL}: already exists`,
+    });
+
+    assert.equal(s3.objects.get(`${bucket}/${REL}`), theirs);
   });
 });
 

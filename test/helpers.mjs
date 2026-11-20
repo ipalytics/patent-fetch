@@ -336,7 +336,10 @@ export const stuckCheck = (opts) => checkFull({ ...opts, openStream: stuckStream
  * (412 when the key exists) and user metadata. It checks every request's SigV4 signature against
  * the given keys by signing the same request again, and answers 403 when they differ. Objects are
  * keyed `<bucket>/<key>`. `fail` scripts a status for a method and key, and `stall` makes one
- * never finish: a `HEAD` or `PUT` never answers, and a `GET` sends half the body, then stops.
+ * never finish: a `HEAD` or `PUT` never answers, and a `GET` sends half the body, then stops. `fail`
+ * can limit itself to a number of requests, and `drop` cuts the connection for a number of requests:
+ * a `GET` after half the body, anything else after reading the whole request, with no answer.
+ * `lose` stores a `PUT` as usual, then cuts the connection instead of answering.
  *
  * @param {{ accessKeyId?: string, secretAccessKey?: string, region?: string }} [opts]
  */
@@ -349,8 +352,12 @@ export const fakeS3 = async ({
   const objects = new Map();
   /** @type {FakeS3Request[]} */
   const requests = [];
-  /** @type {Map<string, number>} */
+  /** @type {Map<string, { status: number, times: number }>} */
   const failures = new Map();
+  /** @type {Map<string, number>} */
+  const drops = new Map();
+  /** @type {Map<string, number>} */
+  const losses = new Map();
   /** @type {Set<string>} */
   const stalls = new Set();
 
@@ -415,8 +422,26 @@ export const fakeS3 = async ({
       return;
     }
 
-    const status = failures.get(scripted);
-    if (status !== undefined) {
+    const dropsLeft = drops.get(scripted) ?? 0;
+    if (dropsLeft > 0) {
+      drops.set(scripted, dropsLeft - 1);
+      if (method === "GET") {
+        const found = objects.get(key);
+        res.writeHead(200, { "content-length": String(found?.body.length ?? 0) });
+        res.write(found?.body.subarray(0, Math.floor((found?.body.length ?? 0) / 2)));
+      }
+      // Let the half body leave before the socket goes.
+      setTimeout(() => req.socket.destroy(), 20);
+      return;
+    }
+
+    const failure = failures.get(scripted);
+    if (failure !== undefined) {
+      const { status } = failure;
+      failure.times -= 1;
+      if (failure.times <= 0) {
+        failures.delete(scripted);
+      }
       res.writeHead(status).end(method === "HEAD" ? undefined : "scripted failure");
       return;
     }
@@ -451,6 +476,12 @@ export const fakeS3 = async ({
         }
       }
       objects.set(key, { body, meta });
+      const lossesLeft = losses.get(scripted) ?? 0;
+      if (lossesLeft > 0) {
+        losses.set(scripted, lossesLeft - 1);
+        req.socket.destroy();
+        return;
+      }
       res.writeHead(200).end();
       return;
     }
@@ -481,8 +512,25 @@ export const fakeS3 = async ({
      * @param {string} method
      * @param {string} key `<bucket>/<key>`
      * @param {number} status
+     * @param {number} [times] how many requests to fail, then answer normally; default all
      */
-    fail: (method, key, status) => failures.set(`${method} ${key}`, status),
+    fail: (method, key, status, times = Infinity) =>
+      failures.set(`${method} ${key}`, { status, times }),
+    /**
+     * Drop the connection on the next `times` requests.
+     *
+     * @param {string} method
+     * @param {string} key `<bucket>/<key>`
+     * @param {number} [times]
+     */
+    drop: (method, key, times = 1) => drops.set(`${method} ${key}`, times),
+    /**
+     * Store the next `times` uploads to `key`, then cut each connection instead of answering.
+     *
+     * @param {string} key `<bucket>/<key>`
+     * @param {number} [times]
+     */
+    lose: (key, times = 1) => losses.set(`PUT ${key}`, times),
     /**
      * Stop failing what `fail` scripted.
      *
