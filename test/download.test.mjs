@@ -625,6 +625,32 @@ describe("download, ledger off", () => {
     ]);
   });
 
+  test("an abort after a checked download still stores the file, then stops", async (t) => {
+    const storeDir = await tempDir();
+    const signals = fakeSignals();
+    /** @type {typeof checkFull} The real check, then SIGTERM before the file is stored. */
+    const checkThenTerm = async ({ path }) => {
+      const result = await checkFull({ path });
+      signals.send("SIGTERM");
+      return result;
+    };
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      storeDir,
+      signals,
+      checkZip: checkThenTerm,
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.message, "interrupted by SIGTERM; stopped the run");
+    assert.deepEqual(r.states, ["ipg240102.zip downloaded"]);
+    assert.deepEqual(await readFile(join(storeDir, storeFile(G0102))), ZIP);
+    assert.equal((await recordOf(storeDir, G0102)).arrived, "api");
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+  });
+
   test("a file that appears in the store during the download is kept, and the run stops", async (t) => {
     const storeDir = await tempDir();
     const target = join(storeDir, storeFile(G0102));
