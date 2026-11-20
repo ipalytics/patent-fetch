@@ -96,13 +96,14 @@ endpoint's credentials.
 
 A staging-only run whose upload fails would otherwise lose a paid download, since the next run's
 probes see every store missing. So once a fetched or pulled file passes its checks, the core
-renames its `.part` to `<staging-dir>/<store path>` and writes the record beside it as
-`<file>.json`, the disk layout. The copy is deleted as soon as any store in the run holds the file,
+renames its `.part` to `<staging-dir>/<file>` and writes the record beside it as `<file>.json`.
+File names are unique across products, as `.part` names already assume. The copy is deleted as soon as any store in the run holds the file,
 so with a disk store first it lasts only until the disk `put`.
 
 Before asking ODP for a file no store holds, the core looks for a checked copy. One whose size and
 sha256 match its record, whose record names the file's listing path, and whose `lastmodified`
-matches the listing, is the source, with no ODP request. Hashing it is a full local read and costs
+matches the listing, is the source, with no ODP download. The listing call is still made, since no
+store has a record for the file. Hashing it is a full local read and costs
 no quota. One that fails is deleted with a warning, and the file is treated as missing. `--check`
 doesn't look at staging.
 
@@ -132,6 +133,13 @@ Re-hashing an object costs a full read, so `head` is the only routine check. A p
 already a full read, so it gets the full checks (size, sha256 against the record, zip test) in
 staging before the disk store's `put`.
 
+### A missing bucket stops the run
+
+A `head` answers 404 for a missing key and a missing bucket alike, so a mistyped bucket would make
+every file look missing and spend an ODP download before the upload failed. The first probe of a run
+lists at most one key in the bucket (`GET /<bucket>?list-type=2&max-keys=1`), and a 404 stops the
+run. A wrong prefix in a real bucket can't be told apart this way.
+
 ### No overwrite: `If-None-Match: *`
 
 Every `put` sends `If-None-Match: *`. R2 and S3 answer 412 when the key exists, which the store
@@ -148,7 +156,8 @@ lines in `lib/store/sigv4.mjs`, tested against AWS's published SigV4 test vector
 `aws4fetch`, is small and has no deps, but AGENTS.md prefers ~100 lines of our own code, and the
 signer is a stable spec. The full AWS SDK is too heavy.
 
-The body is streamed from the file with a `Content-Length`. With an unsigned payload, integrity
+The body is streamed from the file with a `Content-Length` and `x-amz-checksum-sha256` set to the
+record's hash, so the server refuses bytes that don't match the record, at no extra cost to us. With an unsigned payload, integrity
 comes from the `head` after the upload: its size and metadata must match before the file counts as
 held. Uploads and pulls are watched for stalls with `--stall-timeout`, as downloads are, and report
 bytes through the same progress events.
@@ -200,7 +209,7 @@ rejected, because its objects would have no metadata and so be `bad`.
   store first avoids most repeats, and `If-None-Match` stops the second upload. Overlapping runs
   still need the R2 ledger follow-up.
 - [An upload fails after a verified download] → The file stays on disk or as a checked copy in
-  staging, and the run reports it not done. The next run uploads it with no ODP request.
+  staging, and the run reports it not done. The next run uploads it with no ODP download.
 - [A checked copy is left in a staging directory the next run doesn't use] → That run downloads
   the file again. The docs say to keep `--staging-dir` the same across staging-only runs.
 - [Disk and S3 records disagree] → The `changed` check against a listing catches a size or date

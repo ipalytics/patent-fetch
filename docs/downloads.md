@@ -1,7 +1,7 @@
 # Downloads
 
-`patent-fetch download` fetches the files `patent-fetch list` prints for the same range into a store
-on disk, one at a time. A file already held is checked, never fetched again. Run
+`patent-fetch download` fetches the files `patent-fetch list` prints for the same range into one or
+more stores, on disk or in an S3 bucket, one at a time. A file already held is checked, never fetched again. Run
 `patent-fetch download --help` for every flag.
 
 ```sh
@@ -19,13 +19,14 @@ patent-fetch download --year 2024 --store ~/patents --check   # report only: no 
 <store>/.staging/ipg240102.zip.part             # while downloading
 ```
 
-- `--store <location>` sets the store: a directory path, or a `file:` URL such as
-  `file:///Volumes/pat/store`. `--store-dir <path>` is shorthand for `--store <path>`, and
-  `PATENT_FETCH_STORE_DIR` is used when neither flag is given. One is required. Give `--store` once,
-  and not with `--store-dir`. Any other scheme, such as `s3:`, is a usage error for now.
-- `--staging-dir` sets where a download lands (default `<store>/.staging`). The `.part` file is
-  moved into the store only after every check passes. A leftover `.part` is deleted before that
-  file's next download, which starts from zero.
+- `--store <location>` sets a store: a directory path, a `file:` URL such as
+  `file:///Volumes/pat/store`, or `s3://<bucket>[/<prefix>]` (see [S3 stores](#s3-stores)).
+  `--store-dir <path>` is shorthand for one `--store <path>` and can't be combined with `--store`.
+  With neither flag, `PATENT_FETCH_STORES` (comma-separated) is used, else `PATENT_FETCH_STORE_DIR`.
+  One store is required.
+- `--staging-dir` sets where a download lands (default `PATENT_FETCH_STAGING_DIR`, else
+  `<disk store>/.staging`). The `.part` file is checked there, then copied into the stores. A
+  leftover `.part` is deleted before that file's next download, which starts from zero.
 - `USPTO_API_KEY` is the API key. It's read from the environment or the `--env` file, sent only to the API host,
   and never sent to the signed download URL or printed. `--check` needs it only when a file in range
   has no record and so needs a listing.
@@ -78,13 +79,14 @@ stderr (see [Progress](#progress)):
 | `held`       | In the store with a record, and intact.                                    |
 | `adopted`    | In the store with no record; checked against the listing and now recorded. |
 | `downloaded` | Fetched, checked, and stored.                                              |
-| `missing`    | Not in the store (`--check` only).                                         |
+| `copied`     | Copied from another store, or a checked copy in staging; no download.      |
+| `missing`    | Not in every store (`--check` only).                                       |
 | `adoptable`  | In the store with no record, and would be adopted (`--check` only).        |
 | `bad`        | Held, but failed a check. Left in place. See `reason` below.               |
 | `refused`    | The ledger refused the download. See `reason` below.                       |
 | `skipped`    | Not attempted: `no-space` or `unlisted`.                                   |
 
-The run exits 0 only when every file is `held`, `adopted`, or `downloaded` (only `held` with
+The run exits 0 only when every file is `held`, `adopted`, `downloaded`, or `copied` (only `held` with
 `--check`). A `bad`, `refused`, or `skipped` file lets the run continue and exits 2 at the end. A
 stop exits 2 at once, and later files get no line. Usage errors exit 1.
 
@@ -116,6 +118,8 @@ times a file is fetched. See [ledger.md](ledger.md).
 | `skipped`, `no-space`                                                         | Free up room in staging (and in the store, if it's on another filesystem), then rerun.                                                                                                                                                                                                                                                                                  |
 | `skipped`, `unlisted`                                                         | The catalog knows the file but ODP's listing doesn't. Nothing to do in the tool.                                                                                                                                                                                                                                                                                        |
 | `a file appeared at <path> during the download` (stops the run)               | Someone saved the file mid-run. It's kept and the download deleted. Rerun: it's adopted or flagged `bad` like any held file.                                                                                                                                                                                                                                            |
+| `a copy appeared at <store> <path> during the run` (stops the run)            | Another machine uploaded the file first. Your copy is kept where the message says. Rerun: the next run checks the other copy.                                                                                                                                                                                                                                           |
+| `copy to <store> failed` or `copy from <store> failed` (stops the run)        | A network error, HTTP error, or stall. Your copy is kept where the message says, and no quota was spent. Rerun once the store is reachable.                                                                                                                                                                                                                             |
 | `not a regular file` or `can't read it` (stops the run)                       | Something other than a readable file sits at the store path. Fix it or move it aside, then rerun.                                                                                                                                                                                                                                                                       |
 
 [Downloading a capped file by hand]: #downloading-a-capped-file-by-hand
@@ -127,10 +131,48 @@ times a file is fetched. See [ledger.md](ledger.md).
 | Reason       | Meaning                                                                                                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | `size`       | The file's size differs from its record (or, with no record, from the listing).                                                             |
+| `sha256`     | A copy pulled from an S3 store doesn't match its record's hash. The object is left in place.                                                |
 | `zip`        | The zip is truncated or damaged, or failed the full test.                                                                                   |
 | `zip-method` | An entry uses a compression method the checker doesn't support (only stored and deflate).                                                   |
-| `record`     | The record is unreadable, invalid, or for another file (its `path` differs).                                                                |
+| `record`     | The record is unreadable, invalid, or for another file (its `path` differs), or an S3 object has no record in its metadata.                 |
 | `changed`    | The listing's size or date differs from the record (checked only when the run fetched that listing). Decide by hand; nothing is downloaded. |
+
+## S3 stores
+
+An S3 store keeps each file as an object in a bucket, such as on Cloudflare R2, AWS S3, or Backblaze
+B2. Its key is the disk store path under the location's prefix, so `s3://patents/raw` keeps
+`ipg240102.zip` at `raw/uspto/ptgrxml/2024/ipg240102.zip` in the bucket `patents`. The record goes in
+the object's metadata (`x-amz-meta-sha256` and so on), written in the same upload.
+
+| Variable                            | Meaning                                                             |
+| ----------------------------------- | ------------------------------------------------------------------- |
+| `PATENT_FETCH_S3_ENDPOINT`          | Such as `https://<account-id>.r2.cloudflarestorage.com` for R2      |
+| `PATENT_FETCH_S3_REGION`            | Signing region (default `auto`, right for R2)                       |
+| `PATENT_FETCH_S3_ACCESS_KEY_ID`     | Access key id. Secret: keep it in `.env.op`, never in a flag or URL |
+| `PATENT_FETCH_S3_SECRET_ACCESS_KEY` | Secret access key. Secret, as above                                 |
+
+A run can have one disk store and one S3 store, in the order given. For each file, it checks every
+store first. A copy held in one fills the others, with no ODP request, and the file reports
+`copied`. ODP is asked only when no store holds the file. Put the disk store first: it's read first,
+and a download lands on disk before it's uploaded. A file is done only when every store holds it.
+
+```sh
+# Upload everything already on disk. No ODP downloads: one HEAD and one PUT per file.
+op run --env-file .env.op -- patent-fetch download --store ~/patents --store s3://patents/raw
+# A small-disk runner with no disk store keeps one file at a time in staging.
+op run --env-file .env.op -- patent-fetch download --year 2024 --store s3://patents/raw --staging-dir ~/pf-staging
+```
+
+- Each run sends one `HEAD` per file per S3 store, and a `PUT` and `HEAD` per upload. An upload never
+  replaces an object (`If-None-Match: *`). If one appears mid-run, such as from another machine, the
+  run stops and the next run checks it.
+- An object uploaded outside the tool has no record and is flagged `bad` (`record`). Upload through
+  the tool instead.
+- A copy pulled from S3 lands in staging and gets the full checks (size, sha256, zip test) before it
+  goes on disk.
+- A run with no disk store needs `--staging-dir` or `PATENT_FETCH_STAGING_DIR`. A file that passed
+  its checks is kept there as `<file>` and `<file>.json` until a store holds it, so a failed upload
+  costs no second download. Keep the same staging directory across runs; the next run uploads it.
 
 ## Progress
 
@@ -240,7 +282,10 @@ key's quota. The run then adopts it with no download.
    a few tries per file.
 2. Save it at its store path, the `path` in its output line under the store directory, such as
    `<store>/uspto/ptgrxml/2024/ipg240102.zip`. Keep the exact name, all lowercase. Don't write a
-   `.json` record; the run does that.
+   `.json` record; the run does that. With only an S3 store, save it under any directory and run
+   that file's date with that directory as a disk store before the S3 one, such as
+   `--from 2024-01-02 --to 2024-01-02 --store ./tmp-s --store s3://patents/raw`; the file is
+   adopted on disk, then uploaded.
 3. Optionally, `download --check` reports it `adoptable`.
 4. Run `download`. It fetches the product's listing, checks the size and the full zip test, writes a
    record with `arrived: "manual"`, and reports `adopted`. Nothing is added to the ledger.

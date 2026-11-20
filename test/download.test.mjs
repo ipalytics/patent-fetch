@@ -6,6 +6,7 @@ import { describe, test } from "node:test";
 
 import { download, summarize } from "../lib/actions/download.mjs";
 import { hashFile } from "../lib/store/disk.mjs";
+import { openStore } from "../lib/store/registry.mjs";
 import { writeRecord } from "../lib/store/record.mjs";
 import { checkFull } from "../lib/zip.mjs";
 import {
@@ -757,7 +758,7 @@ describe("download, ledger off", () => {
     assert.ok("err" in r.outcome);
     assert.equal(
       r.outcome.err.message,
-      "--store: required (or --store-dir, or set PATENT_FETCH_STORE_DIR)",
+      "--store: required (or --store-dir, or set PATENT_FETCH_STORES or PATENT_FETCH_STORE_DIR)",
     );
   });
 
@@ -768,7 +769,7 @@ describe("download, ledger off", () => {
     assert.ok("err" in r.outcome);
     assert.equal(
       r.outcome.err.message,
-      "--store: required (or --store-dir, or set PATENT_FETCH_STORE_DIR)",
+      "--store: required (or --store-dir, or set PATENT_FETCH_STORES or PATENT_FETCH_STORE_DIR)",
     );
   });
 
@@ -1148,7 +1149,10 @@ describe("download with a store that has no local path", () => {
 
     assert.ok("err" in r.outcome);
     assert.equal(r.outcome.err.name, "UsageError");
-    assert.equal(r.outcome.err.message, "--staging-dir: required with a remote store");
+    assert.equal(
+      r.outcome.err.message,
+      "--staging-dir: required with no disk store (or set PATENT_FETCH_STAGING_DIR)",
+    );
     assert.deepEqual(r.requests, []);
   });
 
@@ -1377,9 +1381,454 @@ describe("download progress events", () => {
 describe("summarize", () => {
   test("counts states in a fixed order", () => {
     assert.equal(
-      summarize(["held", "downloaded", "held", "bad", "downloaded", "held"]),
-      "2 downloaded, 3 held, 1 bad",
+      summarize(["held", "copied", "downloaded", "held", "bad", "downloaded", "held"]),
+      "2 downloaded, 1 copied, 3 held, 1 bad",
     );
     assert.equal(summarize([]), "0 files");
+  });
+});
+
+describe("download across stores", () => {
+  /** @type {import("../lib/store/record.mjs").FileRecord} */
+  const RECORD = {
+    v: 1,
+    path: G0102,
+    filesize: ZIP.length,
+    sha256: ZIP_SHA,
+    lastmodified: MODIFIED,
+    verifiedat: "2026-01-01T00:00:00.000Z",
+    arrived: "api",
+  };
+  const REL = storeFile(G0102);
+
+  /**
+   * An in-memory store with no local path, as S3 is, that logs its writes.
+   *
+   * @param {{
+   *   objects?: Map<string, { bytes: Buffer, record: import("../lib/store/record.mjs").FileRecord | null }>,
+   *   putError?: Error,
+   * }} [opts]
+   */
+  const memory = ({ objects = new Map(), putError } = {}) => {
+    /** @type {string[]} */
+    const log = [];
+    /** @type {import("../lib/store/store.mjs").Store} */
+    const store = {
+      kind: "mem",
+      location: "mem://b",
+      probe: async ({ source, path }) => {
+        const object = objects.get(`${source}/${path.toLowerCase()}`);
+        if (!object) {
+          return { present: false, size: null, record: null, recordError: null, structure: null };
+        }
+
+        return {
+          present: true,
+          size: object.bytes.length,
+          record: object.record,
+          recordError: object.record ? null : "no record in object metadata",
+          structure: null,
+        };
+      },
+      get: async ({ rel, to }) => {
+        log.push(`get ${rel}`);
+        await writeFile(to, objects.get(rel)?.bytes ?? Buffer.alloc(0), { flag: "wx" });
+      },
+      put: async ({ rel, from, record }) => {
+        log.push(`put ${rel}`);
+        if (putError) {
+          throw putError;
+        }
+        if (objects.has(rel)) {
+          throw Object.assign(new Error("HTTP 412"), { code: "EEXIST" });
+        }
+
+        objects.set(rel, { bytes: await readFile(from), record });
+      },
+    };
+
+    return { store, objects, log };
+  };
+
+  /**
+   * Open `mem://b` as `mem`, and anything else as a disk store whose puts are logged to `log`.
+   *
+   * @param {{ mem: ReturnType<typeof memory> }} opts
+   * @returns {typeof openStore}
+   */
+  const opener =
+    ({ mem }) =>
+    async (opts) => {
+      if (opts.location === "mem://b") {
+        return mem.store;
+      }
+
+      const disk = await openStore(opts);
+      return {
+        ...disk,
+        put: async (o) => {
+          mem.log.push(`put disk ${o.rel}`);
+          await disk.put(o);
+        },
+      };
+    };
+
+  test("disk has it, the other store doesn't: copied up with no ODP request", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102 });
+    const mem = memory();
+
+    const r = await run({
+      t,
+      odp: await odpFor({}),
+      stores: [storeDir, "mem://b"],
+      open: opener({ mem }),
+    });
+
+    assert.deepEqual(r.outcome, { complete: true });
+    assert.deepEqual(r.states, ["ipg240102.zip copied"]);
+    assert.deepEqual(r.requests, []);
+    assert.deepEqual(mem.objects.get(REL), {
+      bytes: ZIP,
+      record: { ...RECORD, verifiedat: "2026-01-01T00:00:00.000Z", arrived: "manual" },
+    });
+    assert.deepEqual(
+      r.events.filter((e) => e.type.startsWith("copy-") && e.type !== "copy-bytes"),
+      [
+        {
+          type: "copy-start",
+          file: "ipg240102.zip",
+          size: ZIP.length,
+          from: storeDir,
+          to: "mem://b",
+        },
+        { type: "copy-done", file: "ipg240102.zip", bytes: ZIP.length, to: "mem://b" },
+      ],
+    );
+  });
+
+  test("only the other store has it: pulled, checked, and stored on disk", async (t) => {
+    const storeDir = await tempDir();
+    const mem = memory({ objects: new Map([[REL, { bytes: ZIP, record: RECORD }]]) });
+
+    const r = await run({
+      t,
+      odp: await odpFor({}),
+      stores: [storeDir, "mem://b"],
+      open: opener({ mem }),
+    });
+
+    assert.deepEqual(r.states, ["ipg240102.zip copied"]);
+    assert.deepEqual(r.requests, []);
+    assert.deepEqual(await readFile(join(storeDir, REL)), ZIP);
+    assert.deepEqual(await recordOf(storeDir, G0102), { ...RECORD, verifiedat: NOW });
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+  });
+
+  test("a pulled copy whose sha256 doesn't match is bad, left in place, and not stored", async (t) => {
+    const storeDir = await tempDir();
+    const record = { ...RECORD, sha256: "0".repeat(64) };
+    const mem = memory({ objects: new Map([[REL, { bytes: ZIP, record }]]) });
+
+    const r = await run({
+      t,
+      odp: await odpFor({}),
+      stores: [storeDir, "mem://b"],
+      open: opener({ mem }),
+    });
+
+    assert.deepEqual(r.outcome, { complete: false });
+    assert.deepEqual(r.states, ["ipg240102.zip bad sha256"]);
+    assert.deepEqual(r.requests, []);
+    assert.equal(mem.objects.get(REL)?.record, record);
+    assert.equal(await exists(join(storeDir, REL)), false);
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+  });
+
+  test("bad on disk and missing elsewhere: flagged, nothing copied or downloaded", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102 });
+    await writeFile(join(storeDir, REL), ZIP.subarray(0, 10));
+    const mem = memory();
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      stores: [storeDir, "mem://b"],
+      open: opener({ mem }),
+    });
+
+    assert.deepEqual(r.states, ["ipg240102.zip bad size"]);
+    assert.deepEqual(r.warnings, [
+      "ledger off; per-file download quota is not tracked",
+      `ipg240102.zip: bad (size) in ${storeDir}: 10 bytes, record says ${ZIP.length}; left in place`,
+    ]);
+    assert.deepEqual(r.requests, []);
+    assert.deepEqual(mem.log, []);
+  });
+
+  test("an object with no record is bad, and nothing is uploaded or downloaded", async (t) => {
+    const storeDir = await tempDir();
+    const mem = memory({ objects: new Map([[REL, { bytes: ZIP, record: null }]]) });
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      stores: [storeDir, "mem://b"],
+      open: opener({ mem }),
+    });
+
+    assert.deepEqual(r.states, ["ipg240102.zip bad record"]);
+    assert.deepEqual(r.requests, []);
+    assert.equal(await exists(join(storeDir, REL)), false);
+  });
+
+  test("a saved file is adopted on disk, then uploaded, with no download", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102, record: false });
+    const mem = memory();
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      stores: [storeDir, "mem://b"],
+      open: opener({ mem }),
+    });
+
+    assert.deepEqual(r.states, ["ipg240102.zip adopted"]);
+    assert.deepEqual(r.requests, [`api ${LISTING}`, `api ${LISTING}`]);
+    assert.deepEqual(mem.objects.get(REL)?.record, {
+      ...RECORD,
+      verifiedat: NOW,
+      arrived: "manual",
+    });
+  });
+
+  test("a download goes to disk first, whatever the store order", async (t) => {
+    const storeDir = await tempDir();
+    const mem = memory();
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      stores: ["mem://b", storeDir],
+      open: opener({ mem }),
+    });
+
+    assert.deepEqual(r.states, ["ipg240102.zip downloaded"]);
+    assert.deepEqual(mem.log, [`put disk ${REL}`, `put ${REL}`]);
+    assert.deepEqual(await readFile(join(storeDir, REL)), ZIP);
+    assert.deepEqual(mem.objects.get(REL)?.record, { ...RECORD, verifiedat: NOW });
+  });
+
+  test("an object that appears during the run stops it, keeping the file on disk", async (t) => {
+    const storeDir = await tempDir();
+    const mem = memory({ putError: Object.assign(new Error("HTTP 412"), { code: "EEXIST" }) });
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      stores: [storeDir, "mem://b"],
+      open: opener({ mem }),
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.name, "StopError");
+    assert.equal(
+      r.outcome.err.message,
+      `ipg240102.zip: a copy appeared at mem://b ${REL} during the run; left it in place, kept the file at ${join(storeDir, REL)}, and stopped the run. The next run checks that copy`,
+    );
+    assert.deepEqual(await readFile(join(storeDir, REL)), ZIP);
+    assert.deepEqual(await readdir(join(storeDir, ".staging")), []);
+  });
+
+  test("a failed upload stops the run, and the next run uploads with no download", async (t) => {
+    const storeDir = await tempDir();
+    const objects = new Map();
+    const failing = memory({ objects, putError: new Error("HTTP 500") });
+
+    const first = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      stores: [storeDir, "mem://b"],
+      open: opener({ mem: failing }),
+    });
+    const second = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      stores: [storeDir, "mem://b"],
+      open: opener({ mem: memory({ objects }) }),
+    });
+
+    assert.ok("err" in first.outcome);
+    assert.equal(
+      first.outcome.err.message,
+      `ipg240102.zip: copy to mem://b failed (HTTP 500); kept the file at ${join(storeDir, REL)} and stopped the run. The next run copies it with no download`,
+    );
+    assert.deepEqual(first.states, []);
+    assert.deepEqual(second.states, ["ipg240102.zip copied"]);
+    assert.deepEqual(second.requests, []);
+  });
+
+  test("a staging-only run uploads each file and leaves staging empty", async (t) => {
+    const stagingDir = await tempDir();
+    const mem = memory();
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }, { path: G0109 }] }),
+      stores: ["mem://b"],
+      stagingDir,
+      open: opener({ mem }),
+      range: TWO_WEEKS,
+    });
+
+    assert.deepEqual(r.outcome, { complete: true });
+    assert.deepEqual(r.states, ["ipg240102.zip downloaded", "ipg240109.zip downloaded"]);
+    assert.deepEqual([...mem.objects.keys()], [REL, storeFile(G0109)]);
+    assert.deepEqual(await readdir(stagingDir), []);
+  });
+
+  test("a failed upload keeps a checked copy, which the next run uploads with no download", async (t) => {
+    const stagingDir = await tempDir();
+    const objects = new Map();
+
+    const first = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      stores: ["mem://b"],
+      stagingDir,
+      open: opener({ mem: memory({ objects, putError: new Error("HTTP 500") }) }),
+    });
+    const kept = (await readdir(stagingDir)).toSorted();
+    const second = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      stores: ["mem://b"],
+      stagingDir,
+      open: opener({ mem: memory({ objects }) }),
+    });
+
+    assert.ok("err" in first.outcome);
+    assert.equal(
+      first.outcome.err.message,
+      `ipg240102.zip: copy to mem://b failed (HTTP 500); kept the file at ${join(stagingDir, "ipg240102.zip")} and stopped the run. The next run copies it with no download`,
+    );
+    assert.deepEqual(kept, ["ipg240102.zip", "ipg240102.zip.json"]);
+    assert.deepEqual(second.states, ["ipg240102.zip copied"]);
+    assert.deepEqual(second.requests, [`api ${LISTING}`, `api ${LISTING}`]);
+    assert.deepEqual(objects.get(REL), { bytes: ZIP, record: { ...RECORD, verifiedat: NOW } });
+    assert.deepEqual(await readdir(stagingDir), []);
+  });
+
+  test("a checked copy is deleted once every store holds the file", async (t) => {
+    const stagingDir = await tempDir();
+    await writeFile(join(stagingDir, "ipg240102.zip"), ZIP);
+    await writeRecord({ path: join(stagingDir, "ipg240102.zip.json"), record: RECORD });
+    const mem = memory({ objects: new Map([[REL, { bytes: ZIP, record: RECORD }]]) });
+
+    const r = await run({
+      t,
+      odp: await odpFor({}),
+      stores: ["mem://b"],
+      stagingDir,
+      open: opener({ mem }),
+    });
+
+    assert.deepEqual(r.states, ["ipg240102.zip held"]);
+    assert.deepEqual(await readdir(stagingDir), []);
+  });
+
+  test("a corrupt checked copy is deleted with a warning, and the file downloaded", async (t) => {
+    const stagingDir = await tempDir();
+    await writeFile(join(stagingDir, "ipg240102.zip"), ZIP);
+    await writeRecord({
+      path: join(stagingDir, "ipg240102.zip.json"),
+      record: { ...RECORD, sha256: "0".repeat(64) },
+    });
+    const mem = memory();
+
+    const r = await run({
+      t,
+      odp: await odpFor({ listed: [{ path: G0102 }] }),
+      stores: ["mem://b"],
+      stagingDir,
+      open: opener({ mem }),
+    });
+
+    assert.deepEqual(r.states, ["ipg240102.zip downloaded"]);
+    assert.deepEqual(r.warnings.slice(1), [
+      `ipg240102.zip: the checked copy at ${join(stagingDir, "ipg240102.zip")} can't be used (sha256 ${ZIP_SHA}, record says ${"0".repeat(64)}); deleted it`,
+    ]);
+    assert.deepEqual(mem.objects.get(REL)?.record, { ...RECORD, verifiedat: NOW });
+    assert.deepEqual(await readdir(stagingDir), []);
+  });
+
+  test("with no disk store, a capped file's message says to save it into one and rerun its date", async (t) => {
+    const stagingDir = await tempDir();
+    const odp = await odpFor({ listed: [{ path: G0102 }], api: { status: 429 } });
+
+    const r = await run({
+      t,
+      odp,
+      stores: ["mem://b"],
+      stagingDir,
+      open: opener({ mem: memory() }),
+    });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(
+      r.outcome.err.message,
+      `ipg240102.zip: download ended "quota-429" (HTTP 429); stopped the run. The key is blocked until 2026-11-22T00:00:00.000Z, and the file may be at its yearly cap: download it by hand at https://data.uspto.gov/ui/datasets/products/files/PTGRXML/2024/ipg240102.zip (the website allows a few tries per file); save it at <dir>/${REL} in a disk store <dir>, and a run after 2026-11-22T00:00:00.000Z with --from 2024-01-02 --to 2024-01-02 --store <dir> --store mem://b adopts it on disk and copies it with no download; see https://github.com/ipalytics/patent-fetch/blob/main/docs/downloads.md#downloading-a-capped-file-by-hand`,
+    );
+  });
+
+  test("--check reports a file missing from one store as missing, and copies nothing", async (t) => {
+    const storeDir = await tempDir();
+    await hold({ storeDir, path: G0102 });
+    const mem = memory();
+
+    const r = await run({
+      t,
+      odp: await odpFor({}),
+      stores: [storeDir, "mem://b"],
+      open: opener({ mem }),
+      check: true,
+      env: {},
+    });
+
+    assert.deepEqual(r.outcome, { complete: false });
+    assert.deepEqual(r.states, ["ipg240102.zip missing"]);
+    assert.deepEqual(r.requests, []);
+    assert.deepEqual(mem.log, []);
+  });
+});
+
+describe("download with a remote store that fails", () => {
+  test("a probe that fails stops the run, exit 2, naming the store", async (t) => {
+    const storeDir = await tempDir();
+    /** @type {typeof openStore} */
+    const open = async (opts) =>
+      opts.location === "mem://b"
+        ? {
+            kind: "mem",
+            location: "mem://b",
+            probe: async () => {
+              throw new TypeError("fetch failed");
+            },
+            get: async () => {},
+            put: async () => {},
+          }
+        : openStore(opts);
+
+    const r = await run({ t, odp: await odpFor({}), stores: [storeDir, "mem://b"], open });
+
+    assert.ok("err" in r.outcome);
+    assert.equal(r.outcome.err.name, "StopError");
+    assert.equal(
+      r.outcome.err.message,
+      "ipg240102.zip: checking mem://b failed (fetch failed); stopped the run",
+    );
+    assert.deepEqual(r.requests, []);
   });
 });

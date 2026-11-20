@@ -46,9 +46,10 @@ Run `patent-fetch list --help` for every flag.
 
 ## `download`
 
-Downloads the files `list` prints for the same range into a store on disk, one at a time. Files
+Downloads the files `list` prints for the same range into one or more stores, one at a time. Files
 already held are checked, not fetched. It needs `USPTO_API_KEY` and a store: `--store <location>`
-(a directory or a `file:` URL), `--store-dir <path>`, or `PATENT_FETCH_STORE_DIR`.
+(a directory, a `file:` URL, or `s3://<bucket>[/<prefix>]`, repeatable), `--store-dir <path>`,
+`PATENT_FETCH_STORES`, or `PATENT_FETCH_STORE_DIR`.
 
 ```sh
 export USPTO_API_KEY=...
@@ -72,8 +73,8 @@ The file isn't expanded (no `~` or `$VAR`), so use full paths. With everything i
 Press Ctrl-C once to stop: the file in flight finishes, and rerunning the same command picks up
 where it left off. See [Stopping and resuming a run](docs/downloads.md#stopping-and-resuming-a-run).
 
-[docs/downloads.md](docs/downloads.md) covers the store layout, file records, output and exit codes,
-and what to do about each refusal, stop, and bad file.
+[docs/downloads.md](docs/downloads.md) covers the store layout, file records, S3 stores such as
+Cloudflare R2, output and exit codes, and what to do about each refusal, stop, and bad file.
 
 ## The download ledger
 

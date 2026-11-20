@@ -255,7 +255,7 @@ probes that object.
 
 A file SHALL count as done only when it's held in every store of the run. A failed upload SHALL
 leave the file where it is and report it not done, and the next run SHALL upload it with no ODP
-request.
+download.
 
 #### Scenario: Upload fails
 
@@ -299,9 +299,10 @@ file on disk and upload it, with no ODP request.
 
 ### Requirement: Checked copy in staging
 
-A file that passed its download or pull checks SHALL be kept in staging at its store path, with its
-record beside it, until any store in the run holds it. Before any ODP request for a file no store
-holds, a download run SHALL fill the run's stores from that checked copy, with no ODP request.
+A file that passed its download or pull checks SHALL be kept in staging as `<file>`, with its record
+beside it as `<file>.json`, until any store in the run holds it. Before any ODP download of a file
+no store holds, a download run SHALL fill the run's stores from that checked copy, with no ODP
+download.
 `--check` SHALL NOT read staging.
 
 #### Scenario: Upload failed last run
@@ -309,7 +310,7 @@ holds, a download run SHALL fill the run's stores from that checked copy, with n
 - **WHEN** the last staging-only run downloaded `ipg240102.zip` and its upload failed, and this run
   uses the same staging directory
 - **THEN** the checked copy is uploaded, it's reported `copied`, staging no longer holds it, and no
-  ODP request is made
+  ODP download is made
 
 ### Requirement: Checked copy verification
 

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
 import { create } from "../lib/store/disk.mjs";
-import { tempDir } from "./helpers.mjs";
+import { create as createS3 } from "../lib/store/s3.mjs";
+import { fakeS3, tempDir } from "./helpers.mjs";
 import { zipBytes } from "./zips.mjs";
 
 /** @typedef {import("../lib/store/store.mjs").Store} Store */
@@ -18,7 +20,7 @@ const record = () => ({
   v: 1,
   path: PATH,
   filesize: ZIP.length,
-  sha256: "a".repeat(64),
+  sha256: createHash("sha256").update(ZIP).digest("hex"),
   lastmodified: "2024-01-02 00:15:04",
   verifiedat: "2024-01-02T10:00:00.000Z",
   arrived: "api",
@@ -108,6 +110,28 @@ contract({
   name: "disk",
   open: async () => create({ location: await tempDir() }),
   structure: true,
+});
+
+const s3 = await fakeS3();
+after(() => s3.close());
+let buckets = 0;
+
+contract({
+  name: "s3",
+  open: async () => {
+    buckets += 1;
+    const bucket = `bucket-${buckets}`;
+
+    return createS3({
+      location: `s3://${bucket}`,
+      env: {
+        PATENT_FETCH_S3_ENDPOINT: s3.endpoint,
+        PATENT_FETCH_S3_ACCESS_KEY_ID: s3.accessKeyId,
+        PATENT_FETCH_S3_SECRET_ACCESS_KEY: s3.secretAccessKey,
+      },
+    });
+  },
+  structure: false,
 });
 
 describe("disk store", () => {

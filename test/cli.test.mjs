@@ -355,7 +355,8 @@ describe("cli: download", () => {
       {
         code: 1,
         stdout: "",
-        stderr: "patent-fetch: --store: required (or --store-dir, or set PATENT_FETCH_STORE_DIR)\n",
+        stderr:
+          "patent-fetch: --store: required (or --store-dir, or set PATENT_FETCH_STORES or PATENT_FETCH_STORE_DIR)\n",
       },
     );
   });
@@ -489,7 +490,7 @@ describe("cli: download", () => {
     assert.deepEqual(r, {
       code: 1,
       stdout: "",
-      stderr: "patent-fetch: --store: unknown store scheme ftp (known: file)\n",
+      stderr: "patent-fetch: --store: unknown store scheme ftp (known: file, s3)\n",
     });
   });
 
@@ -505,7 +506,7 @@ describe("cli: download", () => {
     assert.deepEqual(twice, {
       code: 1,
       stdout: "",
-      stderr: "patent-fetch: --store: give one store; a run takes one for now\n",
+      stderr: "patent-fetch: --store: one disk store per run; got a and b\n",
     });
   });
 
