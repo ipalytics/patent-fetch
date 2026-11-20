@@ -1,5 +1,8 @@
 # Proposal: Pacing and concurrency per source
 
+> **Parked (2026-11-20).** For when patent-fetch adds a second data source. None is planned, and
+> USPTO alone doesn't need it. Leave it unbuilt until then.
+
 ## Why
 
 USPTO's rules are strict: one API call per key at a time, and patent-fetch adds a 5 s gap between

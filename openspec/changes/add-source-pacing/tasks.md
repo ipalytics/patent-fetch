@@ -43,7 +43,7 @@
 
 ## Workflow follow-up
 
-- Deferred until a source allows more than one download at a time. Group 1 (pacing in the
-  policy) can be built on its own sooner.
-- Implement after `add-download-interrupts` is archived.
+- Parked until patent-fetch adds a second data source (none planned as of 2026-11-20). Build
+  group 1 (pacing in the policy) with that source's change. Build the pool only if the source
+  allows more than one download at a time.
 - Archive after review: `/opsx:archive`.
