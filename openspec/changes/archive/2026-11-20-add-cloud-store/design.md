@@ -192,9 +192,8 @@ most one file beyond checked copies left by failed uploads.
 | `PATENT_FETCH_S3_ACCESS_KEY_ID`     | Access key id (secret)                                  |
 | `PATENT_FETCH_S3_SECRET_ACCESS_KEY` | Secret access key (secret)                              |
 
-The names are namespaced, not the standard `AWS_*`, so other AWS tools in the same shell (such as
-S3 Vectors work) never pick up the R2 keys, or the reverse. `.env.example` lists them all, and
-Ryan's out-of-repo `.env.op` holds 1Password references for `op run --env-file`. Missing
+The names are namespaced, not the standard `AWS_*`, so other AWS tools in the same shell never
+pick up the R2 keys, or the reverse. `.env.example` lists them all. Missing
 credentials exit 1 with an error naming the variable, as a missing `USPTO_API_KEY` does.
 
 ### Backfill through the tool
@@ -233,5 +232,5 @@ rejected, because its objects would have no metadata and so be `bad`.
 ## Open Questions
 
 None. R2's `If-None-Match: *` on `PutObject` was confirmed on 2026-11-19 against
-`ipa-patents-bulk`, signed with `curl --aws-sigv4`: the first put returned 200, a second put to the
+a test bucket, signed with `curl --aws-sigv4`: the first put returned 200, a second put to the
 same key returned 412, and the delete returned 204.

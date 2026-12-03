@@ -4,7 +4,7 @@
 
 Each ODP bulk file allows 20 downloads per API key per year, and a spent download can't be undone.
 `add-download` keeps files on one machine's disk. A cloud copy lets a fresh machine, or a runner
-with little disk, reuse every file without asking ODP again, and feeds later processing in R2.
+with little disk, reuse every file without asking ODP again.
 
 ## What Changes
 

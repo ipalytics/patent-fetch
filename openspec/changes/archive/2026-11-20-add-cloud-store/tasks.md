@@ -119,8 +119,8 @@ live ODP or R2 calls.
 
 ## Workflow follow-up
 
-- Live checks (Ryan, via `op run --env-file .env.op -- ...`): a one-date download into a disk store
-  plus `s3://ipa-patents-bulk/raw`, then `--check` with only the S3 store; then the full backfill
-  (`download --store <disk> --store s3://ipa-patents-bulk/raw`), expecting no ODP downloads and one
+- Live checks: a one-date download into a disk store plus `s3://<bucket>/raw`, then `--check`
+  with only the S3 store; then the full backfill
+  (`download --store <disk> --store s3://<bucket>/raw`), expecting no ODP downloads and one
   `head` and one `put` per file.
 - Archive with `/opsx:archive add-cloud-store`.

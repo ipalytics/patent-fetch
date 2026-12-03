@@ -2,6 +2,8 @@
 
 /* oxlint-disable no-console -- the CLI writes results to stdout and messages to stderr */
 
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 
@@ -425,7 +427,15 @@ const USAGE = `Usage: patent-fetch <command> [options]
 Commands:
 ${COMMANDS.map(({ name, summary }) => `  ${name.padEnd(10)}${summary}`).join("\n")}
 
-Run "patent-fetch <command> --help" for a command's options.`;
+Run "patent-fetch <command> --help" for a command's options, or "patent-fetch --version" for the
+installed version.`;
+
+/** @returns {Promise<string>} the version in this package's `package.json` */
+const packageVersion = async () => {
+  const pkg = JSON.parse(await readFile(join(import.meta.dirname, "../package.json"), "utf8"));
+
+  return String(pkg.version);
+};
 
 /**
  * Check positional arguments against a command's declared ones.
@@ -465,6 +475,10 @@ const main = async ({ argv, now = nowUtc }) => {
   const [name, ...rest] = argv;
   if (name !== undefined && isHelp(name)) {
     console.log(USAGE);
+    return 0;
+  }
+  if (name === "--version") {
+    console.log(await packageVersion());
     return 0;
   }
 

@@ -60,6 +60,5 @@
 
 ## Workflow follow-up
 
-- After merge, update the run checkout (`git -C ~/scm/ipa/patent-fetch-run checkout --detach main`)
-  before the next unattended run.
+- After merge, update any checkout used for unattended runs before the next one.
 - Archive the change once it's reviewed and committed.

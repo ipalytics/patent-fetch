@@ -2,6 +2,18 @@
 
 Bulk download of USPTO full-text patent files from the Open Data Portal (ODP).
 
+## Install
+
+Needs Node.js 22.18 or later.
+
+```sh
+npm install --global patent-fetch
+patent-fetch --help
+
+# Or run it without installing
+npx patent-fetch --help
+```
+
 ## `list`
 
 Lists the weekly US full-text bulk files for a type and date range, as a JSON array on stdout. It
@@ -58,17 +70,14 @@ patent-fetch download --year 2024 --store ~/patents --check   # report held, mis
 ```
 
 Settings come from the environment. [.env.example](.env.example) lists every variable. Copy it to
-`.env` and pass it with `--env` on `download` or any `ledger` command. Keep secrets as 1Password
-references in `.env.op` for `op run`. A variable already in the environment wins over the file, so
-`op run`'s resolved secrets win over `.env`:
+`.env` and pass it with `--env` on `download` or any `ledger` command. The file isn't expanded (no
+`~` or `$VAR`), so use full paths. A variable already in the environment wins over the file, so a
+secrets manager can supply the keys while `.env` holds the rest, as with 1Password's `op run`:
 
 ```sh
 patent-fetch download --year 2024 --env .env
 op run --env-file .env.op -- patent-fetch download --year 2024 --env .env
 ```
-
-The file isn't expanded (no `~` or `$VAR`), so use full paths. With everything in `.env.op`,
-`op run` alone is enough.
 
 Press Ctrl-C once to stop: the file in flight finishes, and rerunning the same command picks up
 where it left off. See [Stopping and resuming a run](docs/downloads.md#stopping-and-resuming-a-run).

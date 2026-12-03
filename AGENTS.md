@@ -24,8 +24,9 @@ When unsure, plan with Opus and hand the tasks to Sonnet.
 ## What this is
 
 `patent-fetch` is a bulk patent download CLI ([bin/patent-fetch.mjs](bin/patent-fetch.mjs)) built on
-[lib/](lib/). The CLI is the product. `lib/` is importable but not a published, typed API, so don't
-build `.d.ts` output or `types` exports.
+[lib/](lib/). The CLI is the product. [lib/index.mjs](lib/index.mjs) exports a few helpers for
+programmatic use: public but undocumented and untyped, so don't build `.d.ts` output or `types`
+exports.
 
 ## Specs
 
