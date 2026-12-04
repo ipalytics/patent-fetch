@@ -99,7 +99,8 @@ Tests live in `test/*.test.mjs` and use `node:test` with `node:assert/strict`.
 
 ## Git
 
-Don't commit or stage. The user reviews and commits.
+Don't commit or stage. The user reviews and commits. A PR that changes shipped behavior (`bin/`,
+`lib/`, or package metadata) adds a changeset (`npx changeset`).
 
 ## Tuning these instructions
 
