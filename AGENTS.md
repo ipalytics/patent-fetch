@@ -99,8 +99,9 @@ Tests live in `test/*.test.mjs` and use `node:test` with `node:assert/strict`.
 
 ## Git
 
-Don't commit or stage. The user reviews and commits. A PR that changes shipped behavior (`bin/`,
-`lib/`, or package metadata) adds a changeset (`npx changeset`).
+Don't commit or stage. The user reviews and commits. A PR that changes what ships (`bin/`,
+`lib/`, or `package.json` fields users get, such as `dependencies`, `engines`, or `exports`) adds a
+changeset (`npx changeset`). Dev-only tooling doesn't.
 
 ## Tuning these instructions
 
