@@ -67,8 +67,9 @@ Behavior changes go through OpenSpec: propose in `openspec/changes/`, implement,
   options' flags.
 - **Paths next to a module:** `join(import.meta.dirname, "...")`. Not `new URL(...).pathname`,
   which keeps `%20`-style escapes. `import.meta.resolve` is for module specifiers, not files.
-- **Entry points** (`bin/`, `scripts/`) run behind `if (await isMain(import.meta))`
-  ([lib/is-main.mjs](lib/is-main.mjs); `import.meta.main` needs Node 22.18) as
+- **Entry points** (`bin/`, `scripts/`) run behind `if (process.argv[1] !== undefined && (await realpath(process.argv[1])) ===
+  import.meta.filename)`. Resolving `argv[1]` matches npm's bin symlinks; `import.meta.main` needs
+  Node 22.18. They run
   `main(...).then(...).catch(...)`, setting `process.exitCode`, not calling `process.exit()`.
   `no-console` is a lint error; entry points disable it per file, with a reason.
 - **CLI errors are one stderr line** starting `patent-fetch: `; unexpected ones add

@@ -2,7 +2,7 @@
 
 /* oxlint-disable no-console -- the CLI writes results to stdout and messages to stderr */
 
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
@@ -19,7 +19,6 @@ import { list } from "../lib/actions/list.mjs";
 import { nowUtc, todayUtc } from "../lib/dates.mjs";
 import { loadEnv } from "../lib/env-file.mjs";
 import { StopError, UsageError } from "../lib/errors.mjs";
-import { isMain } from "../lib/is-main.mjs";
 import { STALL_MS } from "../lib/odp.mjs";
 import { createReporter, formatLine, formatStamp, supportsColor } from "../lib/progress.mjs";
 
@@ -558,7 +557,9 @@ const printError = ({ err, at }) => {
   return stop ? 2 : 1;
 };
 
-if (await isMain(import.meta)) {
+// Run only as the script Node started. `argv[1]` is resolved because npm starts bins through a
+// symlink; `import.meta.main` would do this, but needs Node 22.18.
+if (process.argv[1] !== undefined && (await realpath(process.argv[1])) === import.meta.filename) {
   main({ argv: process.argv.slice(2) })
     .then((code) => {
       process.exitCode = code;
