@@ -160,7 +160,7 @@ describe("ledger: host name", () => {
   });
 
   test("sanitizeHostName", () => {
-    assert.equal(sanitizeHostName("Ryans-MacBook-Pro.local"), "ryans-macbook-pro");
+    assert.equal(sanitizeHostName("Sams-MacBook-Pro.local"), "sams-macbook-pro");
     assert.equal(sanitizeHostName("my_box 2"), "my-box-2");
     assert.equal(sanitizeHostName("---"), "host");
     assert.equal(sanitizeHostName("x".repeat(70)).length, 63);

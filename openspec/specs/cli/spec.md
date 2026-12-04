@@ -168,3 +168,13 @@ error and before any request. No error SHALL print a variable's value.
 
 - **WHEN** the run passes `download --quiet --verbose --env ./nope.env` and no such file exists
 - **THEN** stderr has the `--env:` error, not the `--quiet` one
+
+### Requirement: Version
+
+`patent-fetch --version` SHALL print the installed package version to stdout and exit 0.
+
+#### Scenario: Version flag
+
+- **WHEN** the user runs `patent-fetch --version`
+- **THEN** the version from `package.json`, such as `0.0.1`, is printed to stdout and the exit code
+  is 0

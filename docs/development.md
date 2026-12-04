@@ -75,5 +75,5 @@ listing snapshot. To pick up revisions posted since, capture fresh listings and 
 
 ## Local notes
 
-`tmp-AGENTS.md` (gitignored, usually a symlink) adds private context for agents, such as a pointer
-to background research. It's optional, and the repo has to stand on its own without it.
+`tmp-AGENTS.md` (gitignored, usually a symlink) adds local context for agents. It's optional, and
+the repo has to stand on its own without it.

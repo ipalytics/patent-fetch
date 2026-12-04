@@ -5,7 +5,7 @@
 
 /* oxlint-disable no-console -- a maintainer script that prints its result */
 
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const PRODUCTS = ["PTGRAPS", "PTGRXML", "APPXML"];
@@ -69,7 +69,9 @@ ${revisions.map((name) => `  "${name}",`).join("\n")}
   return `${captureDate}: ${PRODUCTS.map((p) => `${p} ${products[p]?.length}`).join(", ")}, ${revisions.length} revisions`;
 };
 
-if (import.meta.main) {
+// Run only as the script Node started. `argv[1]` is resolved because npm starts bins through a
+// symlink; `import.meta.main` would do this, but needs Node 22.18.
+if (process.argv[1] !== undefined && (await realpath(process.argv[1])) === import.meta.filename) {
   build({ dir: process.argv[2] ?? "" })
     .then((summary) => console.log(summary))
     .catch((err) => {

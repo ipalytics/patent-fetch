@@ -144,12 +144,12 @@ B2. Its key is the disk store path under the location's prefix, so `s3://patents
 `ipg240102.zip` at `raw/uspto/ptgrxml/2024/ipg240102.zip` in the bucket `patents`. The record goes in
 the object's metadata (`x-amz-meta-sha256` and so on), written in the same upload.
 
-| Variable                            | Meaning                                                             |
-| ----------------------------------- | ------------------------------------------------------------------- |
-| `PATENT_FETCH_S3_ENDPOINT`          | Such as `https://<account-id>.r2.cloudflarestorage.com` for R2      |
-| `PATENT_FETCH_S3_REGION`            | Signing region (default `auto`, right for R2)                       |
-| `PATENT_FETCH_S3_ACCESS_KEY_ID`     | Access key id. Secret: keep it in `.env.op`, never in a flag or URL |
-| `PATENT_FETCH_S3_SECRET_ACCESS_KEY` | Secret access key. Secret, as above                                 |
+| Variable                            | Meaning                                                            |
+| ----------------------------------- | ------------------------------------------------------------------ |
+| `PATENT_FETCH_S3_ENDPOINT`          | Such as `https://<account-id>.r2.cloudflarestorage.com` for R2     |
+| `PATENT_FETCH_S3_REGION`            | Signing region (default `auto`, right for R2)                      |
+| `PATENT_FETCH_S3_ACCESS_KEY_ID`     | Access key id. Secret: keep it in the environment, never in a flag |
+| `PATENT_FETCH_S3_SECRET_ACCESS_KEY` | Secret access key. Secret, as above                                |
 
 The keys need to read, write, and list objects in the bucket. The first probe lists the bucket, so a
 mistyped bucket stops the run before files read as missing; a refused listing stops it too. On R2,
@@ -162,9 +162,9 @@ and a download lands on disk before it's uploaded. A file is done only when ever
 
 ```sh
 # Upload everything already on disk. No ODP downloads: one HEAD and one PUT per file.
-op run --env-file .env.op -- patent-fetch download --store ~/patents --store s3://patents/raw
+patent-fetch download --store ~/patents --store s3://patents/raw
 # A small-disk runner with no disk store keeps one file at a time in staging.
-op run --env-file .env.op -- patent-fetch download --year 2024 --store s3://patents/raw --staging-dir ~/pf-staging
+patent-fetch download --year 2024 --store s3://patents/raw --staging-dir ~/pf-staging
 ```
 
 - Each run sends one `HEAD` per file per S3 store, and a `PUT` and `HEAD` per upload. An upload never
@@ -183,7 +183,7 @@ op run --env-file .env.op -- patent-fetch download --year 2024 --store s3://pate
 
 Every S3 request gets up to three tries, waiting 5s, then 30s (at most 35s added). It retries HTTP
 5xx and 429, a dropped connection, and a stall (`--stall-timeout`), and prints a yellow line such as
-`ipg240102.zip: s3://ipa-patents-bulk/raw: HTTP 500; retrying in 5s`. Any other status (403, 404, a
+`ipg240102.zip: s3://patents/raw: HTTP 500; retrying in 5s`. Any other status (403, 404, a
 missing bucket), an existing object (412), a disk copy that doesn't match its record, and an abort
 are never retried; a second Ctrl-C ends a wait at once. A retried upload that finds the object it
 already stored (its response was lost) counts as uploaded. No ODP request or quota is involved.
@@ -254,7 +254,7 @@ or `nothing left in range` when that was the last file. Either way it exits 2, s
 | `kill <pid>` (SIGTERM)      | The same as two Ctrl-Cs.                                                                | Its attempt counts, with nothing to show.   | With the ledger on, `--allow-repeat` for that file.                                        |
 | Three Ctrl-Cs               | The process ends at once. The `.part` stays until that file's next download deletes it. | Its attempt counts, and is left unresolved. | With the ledger on, `--allow-repeat` for that file. The lock is taken over with a warning. |
 
-Ctrl-Cs less than 1 s apart count as one, since a wrapper such as `op run` can deliver one keypress
+Ctrl-Cs less than 1 s apart count as one, since a wrapper (`op run`, for one) can deliver one keypress
 twice. Use SIGTERM only when the run must end now, such as a shutdown.
 
 If the laptop sleeps or the network drops mid-download, the connection usually goes quiet instead of

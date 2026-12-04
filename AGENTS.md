@@ -24,8 +24,9 @@ When unsure, plan with Opus and hand the tasks to Sonnet.
 ## What this is
 
 `patent-fetch` is a bulk patent download CLI ([bin/patent-fetch.mjs](bin/patent-fetch.mjs)) built on
-[lib/](lib/). The CLI is the product. `lib/` is importable but not a published, typed API, so don't
-build `.d.ts` output or `types` exports.
+[lib/](lib/). The CLI is the product. [lib/index.mjs](lib/index.mjs) exports a few helpers for
+programmatic use: public but undocumented and untyped, so don't build `.d.ts` output or `types`
+exports.
 
 ## Specs
 
@@ -39,7 +40,9 @@ Behavior changes go through OpenSpec: propose in `openspec/changes/`, implement,
 
 ## Code style
 
-- **Modern ESM JavaScript** (`.mjs`) on the Node version in [.nvmrc](.nvmrc). Use built-ins first:
+- **Modern ESM JavaScript** (`.mjs`), developed on the Node version in [.nvmrc](.nvmrc). `lib/` and
+  `bin/` run on every version in `package.json` `engines`, and CI tests each line: feature-detect
+  newer built-ins, or write the few lines instead. Use built-ins first:
   `fetch`, `node:fs/promises`, `node:stream/promises`, `node:util` `parseArgs`, `AbortSignal.timeout`,
   `node:test`, top-level `await`, and so on. Import built-ins with the `node:` prefix.
 - **Async only.** No `*Sync` APIs (`readFileSync`, `existsSync`, `execSync`, ...), even in the CLI or
@@ -64,7 +67,9 @@ Behavior changes go through OpenSpec: propose in `openspec/changes/`, implement,
   options' flags.
 - **Paths next to a module:** `join(import.meta.dirname, "...")`. Not `new URL(...).pathname`,
   which keeps `%20`-style escapes. `import.meta.resolve` is for module specifiers, not files.
-- **Entry points** (`bin/`, `scripts/`) run behind `if (import.meta.main)` as
+- **Entry points** (`bin/`, `scripts/`) run behind `if (process.argv[1] !== undefined && (await realpath(process.argv[1])) ===
+  import.meta.filename)`. Resolving `argv[1]` matches npm's bin symlinks; `import.meta.main` needs
+  Node 22.18. They run
   `main(...).then(...).catch(...)`, setting `process.exitCode`, not calling `process.exit()`.
   `no-console` is a lint error; entry points disable it per file, with a reason.
 - **CLI errors are one stderr line** starting `patent-fetch: `; unexpected ones add

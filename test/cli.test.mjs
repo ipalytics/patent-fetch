@@ -6,7 +6,9 @@ import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
+import pkg from "../package.json" with { type: "json" };
 import { isTimestamp } from "../lib/dates.mjs";
+import { STYLE_TEXT_CHECKS_STREAM } from "../lib/progress.mjs";
 import { writeRecord } from "../lib/store/record.mjs";
 import { BIN, cliWith, put, tempDir } from "./helpers.mjs";
 import { zipBytes } from "./zips.mjs";
@@ -65,6 +67,13 @@ describe("cli: help and usage", () => {
     assert.equal(stderr, "");
     assert.match(stdout, /^Usage: patent-fetch <command>/);
     assert.match(stdout, /^ {2}list /m);
+  });
+
+  test("--version prints the package version to stdout and exits 0", async () => {
+    const { code, stdout, stderr } = await cli("--version");
+    assert.equal(code, 0);
+    assert.equal(stderr, "");
+    assert.equal(stdout, `${pkg.version}\n`);
   });
 
   test("list --help prints flags and defaults to stdout and exits 0", async () => {
@@ -630,7 +639,8 @@ describe("cli: download", () => {
         .map((l) => JSON.parse(l).state),
       ["held", "held"],
     );
-    assert.equal(stderr.includes("\x1b["), true);
+    // A Node whose styleText can't check streams gets no color at all.
+    assert.equal(stderr.includes("\x1b["), STYLE_TEXT_CHECKS_STREAM);
   });
 
   test("--timestamps stamps every stderr line, and leaves stdout alone", async () => {

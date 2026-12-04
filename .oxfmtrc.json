@@ -1,12 +1,5 @@
 {
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
   "sortPackageJson": false,
-  "ignorePatterns": [
-    ".data",
-    ".claude/commands/opsx/**",
-    ".claude/skills/openspec-*/**",
-    "projects/*/research/**",
-    "!projects/*/research/tools/",
-    "!projects/*/research/tools/**"
-  ]
+  "ignorePatterns": [".data", ".claude/commands/opsx/**", ".claude/skills/openspec-*/**"]
 }

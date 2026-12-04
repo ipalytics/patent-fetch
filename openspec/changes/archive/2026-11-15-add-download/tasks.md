@@ -99,7 +99,7 @@ fixtures or simulated responses, never live ODP calls.
 
 ## Workflow follow-up
 
-- Ryan, before the first live pull: run `download --check`, then `download`, against the files
+- Before the first live pull: run `download --check`, then `download`, against the files
   already on hand, saved at the new layout. That costs listing calls only. Confirm adoption and the
   zip methods on real ODP files, including the large APS file.
 - Archive the change after review.

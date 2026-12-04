@@ -2,8 +2,8 @@
 
 ## Why
 
-One transient S3 failure stops a whole run. The first R2 backfill (2026-11-20: 4,058 files, 304 GB)
-stopped twice: once on an HTTP 500 to a `HEAD`, and once on a dropped connection mid-upload. An
+One transient S3 failure stops a whole run. A full backfill to R2 stopped
+twice: once on an HTTP 500 to a `HEAD`, and once on a dropped connection mid-upload. An
 outside wrapper reran each after 5 minutes and both succeeded. S3 requests spend no ODP quota, so
 retrying them is cheap and safe, and S3 SDKs do it by default.
 
