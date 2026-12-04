@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 
 import pkg from "../package.json" with { type: "json" };
 import { isTimestamp } from "../lib/dates.mjs";
+import { STYLE_TEXT_CHECKS_STREAM } from "../lib/progress.mjs";
 import { writeRecord } from "../lib/store/record.mjs";
 import { BIN, cliWith, put, tempDir } from "./helpers.mjs";
 import { zipBytes } from "./zips.mjs";
@@ -638,7 +639,8 @@ describe("cli: download", () => {
         .map((l) => JSON.parse(l).state),
       ["held", "held"],
     );
-    assert.equal(stderr.includes("\x1b["), true);
+    // A Node whose styleText can't check streams gets no color at all.
+    assert.equal(stderr.includes("\x1b["), STYLE_TEXT_CHECKS_STREAM);
   });
 
   test("--timestamps stamps every stderr line, and leaves stdout alone", async () => {

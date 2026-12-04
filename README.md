@@ -4,7 +4,7 @@ Bulk download of USPTO full-text patent files from the Open Data Portal (ODP).
 
 ## Install
 
-Needs Node.js 22.18 or later.
+Needs Node.js 20.15+, or 22.2 and later.
 
 ```sh
 npm install --global patent-fetch

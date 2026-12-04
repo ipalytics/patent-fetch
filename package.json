@@ -28,7 +28,7 @@
   ],
   "type": "module",
   "engines": {
-    "node": ">=22.18"
+    "node": "^20.15.0 || >=22.2.0"
   },
   "main": "lib/index.mjs",
   "exports": {
@@ -45,7 +45,7 @@
     "dep:check": "npx npm-check-updates",
     "check:types": "tsc",
     "check:spec": "OPENSPEC_TELEMETRY=0 openspec validate --all --strict",
-    "test": "node --test test/"
+    "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
     "@fission-ai/openspec": "1.17.0",

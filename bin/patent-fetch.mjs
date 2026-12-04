@@ -19,6 +19,7 @@ import { list } from "../lib/actions/list.mjs";
 import { nowUtc, todayUtc } from "../lib/dates.mjs";
 import { loadEnv } from "../lib/env-file.mjs";
 import { StopError, UsageError } from "../lib/errors.mjs";
+import { isMain } from "../lib/is-main.mjs";
 import { STALL_MS } from "../lib/odp.mjs";
 import { createReporter, formatLine, formatStamp, supportsColor } from "../lib/progress.mjs";
 
@@ -557,7 +558,7 @@ const printError = ({ err, at }) => {
   return stop ? 2 : 1;
 };
 
-if (import.meta.main) {
+if (await isMain(import.meta)) {
   main({ argv: process.argv.slice(2) })
     .then((code) => {
       process.exitCode = code;
