@@ -73,6 +73,19 @@ listing snapshot. To pick up revisions posted since, capture fresh listings and 
    `lib/catalog-data.mjs`, with no network calls.
 3. `npm test` checks that the naming rules still match every listed file.
 
+## Releasing
+
+Releases use [Changesets](https://github.com/changesets/changesets) and
+[release.yml](../.github/workflows/release.yml), which publishes to npm with trusted publishing (no tokens).
+
+1. In any PR that changes what ships, add a changeset with `npx changeset` (needs the Node version in
+   [.nvmrc](../.nvmrc)).
+2. Merging to `main` opens or updates the "Version Packages" PR.
+3. Merging that PR publishes. If its CI is waiting, click "Approve and run" first.
+
+For a canary of the unreleased changesets on `main`, run Actions → Release → Run workflow, then
+install with `npm i patent-fetch@canary`.
+
 ## Local notes
 
 `tmp-AGENTS.md` (gitignored, usually a symlink) adds local context for agents. It's optional, and
